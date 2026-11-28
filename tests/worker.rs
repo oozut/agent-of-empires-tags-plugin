@@ -336,6 +336,23 @@ impl Wire {
             self.log()
         );
     }
+
+    /// Read pushes until the session row's flag arrives, answering each call.
+    fn wait_badge(&mut self, session: &str) -> Value {
+        for _ in 0..400 {
+            let line = self.next_line();
+            if line["method"] == "ui.state.set"
+                && line["params"]["slot"] == json!("row-badge")
+                && line["params"]["session_id"] == json!(session)
+            {
+                return line["params"]["payload"].clone();
+            }
+        }
+        panic!(
+            "the worker never pushed a row badge for {session}; stderr:\n{}",
+            self.log()
+        );
+    }
 }
 
 impl Drop for Wire {
@@ -1143,6 +1160,56 @@ fn a_typo_in_the_activity_is_reported_not_iconified() {
     );
 }
 
+/// The pane is a writer too, so the row has to say so: after a click the value is
+/// dated and attributed to the pane, not left reading "came from the launch" about
+/// something a person set by hand a second ago.
+#[test]
+fn a_click_on_the_pane_dates_the_value() {
+    let sandbox = Sandbox::new();
+    let repo = repository(&sandbox, "repo");
+    let mut wire = Wire::open(&sandbox, &[row(SESSION, &repo)], &[]);
+    wire.notify(
+        "tag.set",
+        json!({"session_id": SESSION, "key": "activity", "value": "debug"}),
+    );
+    let pane = wire.wait_pane(SESSION);
+    let section = pane["blocks"]
+        .as_array()
+        .expect("blocks")
+        .iter()
+        .find(|block| block["title"] == json!("Activity"))
+        .unwrap_or_else(|| panic!("no Activity section in {pane}"))
+        .clone();
+    let tooltip = wire.badge(SESSION)["items"][0]["tooltip"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    // "just now" or "1s ago": the stamp is written by the click and read by the
+    // repaint, and a slow machine is allowed to take a second over it.
+    assert!(
+        tooltip.starts_with("activity: debug \u{00b7} set ")
+            && tooltip.ends_with(" from the AoE pane")
+            && (tooltip.contains("just now") || tooltip.contains("s ago")),
+        "{tooltip}"
+    );
+
+    // The pane says the same sentence in its own words, and only about this
+    // session: it is the surface that held the click.
+    let notes: Vec<String> = section["children"]
+        .as_array()
+        .expect("children")
+        .iter()
+        .filter(|child| child["kind"] == json!("note"))
+        .filter_map(|child| child["text"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        notes.iter().any(|note| note.starts_with("set ")
+            && note.ends_with(" from the AoE pane")
+            && (note.contains("just now") || note.contains("s ago"))),
+        "{notes:?}"
+    );
+}
+
 /// The activity has to be changeable from inside the session, not only from the
 /// dashboard page: the pane is what the session view and the terminal UI show, so
 /// each value is a row that fires `tag.set`, with the current one marked.
@@ -1526,4 +1593,62 @@ fn the_three_tabs_split_session_project_and_aoe() {
     let settings = std::fs::read_to_string(sandbox.config_path("")).expect("settings");
     assert!(!settings.contains("team:core"), "{settings}");
     assert!(!settings.contains("owner:me"), "{settings}");
+}
+
+// --- the row follows the session, not the host's events ---------------------
+//
+// The host sends exactly three events, and none of them means "that session's
+// `overrides.toml` changed": a tag written by `aoe-llm-tags activity code`
+// reached the file and the next request while the row kept showing the launch
+// value until something unrelated happened to repaint it. These two tests are
+// that gap: the worker watches the plugin's own files, and a setting turns it off.
+
+#[test]
+fn a_tag_written_mid_session_reaches_the_row_without_an_event() {
+    let sandbox = Sandbox::new();
+    let repo = repository(&sandbox, "repo");
+    let rows = [row(SESSION, &repo)];
+    let mut wire = Wire::open(&sandbox, &rows, &[]);
+    // The launch set no activity, so the flag is empty and nothing is stale yet.
+    assert_eq!(wire.badge(SESSION)["items"], json!([]));
+
+    // A verb, not a file written behind the plugin's back: this is the path an
+    // agent takes (`activity code`), and it must reach the row with no relaunch,
+    // no click and no host event.
+    sandbox.run(&["activity", "code"]).assert_ok();
+
+    let badge = wire.wait_badge(SESSION);
+    let item = &badge["items"][0];
+    assert_eq!(item["text"], json!("coding"), "{badge}");
+    assert_eq!(item["icon"], json!("code"), "{badge}");
+    // The tooltip says where the value came from and when: a value set a minute
+    // ago and one inherited at launch look identical without it.
+    let tooltip = item["tooltip"].as_str().unwrap_or_default();
+    assert!(tooltip.starts_with("activity: code"), "{tooltip}");
+    assert!(
+        tooltip.contains("with `aoe-llm-tags activity`"),
+        "the write names the surface that made it: {tooltip}"
+    );
+    // One watch interval can pass before the repaint, so the age is seconds old
+    // rather than `just now` — either sentence proves the record was written.
+    assert!(
+        tooltip.contains("ago") || tooltip.contains("just now"),
+        "{tooltip}"
+    );
+}
+
+#[test]
+fn a_watch_can_be_turned_off() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(&settings_config("activity_watch = false", ""));
+    let repo = repository(&sandbox, "repo");
+    let rows = [row(SESSION, &repo)];
+    let wire = Wire::open(&sandbox, &rows, &[]);
+    sandbox.run(&["activity", "code"]).assert_ok();
+    // Two seconds is two default intervals: a watcher that ran would have pushed
+    // by now, so silence is the setting doing its job.
+    match wire.lines.recv_timeout(Duration::from_millis(2_500)) {
+        Err(_) => {}
+        Ok(line) => panic!("the row was repainted with activity_watch = false: {line}"),
+    }
 }

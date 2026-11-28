@@ -188,8 +188,12 @@ fn a_unicode_subject_reaches_the_header_on_one_line() {
     let payload = payload(&run);
     assert_eq!(payload["subject"], "fix: café ☕ — ünïcode", "{payload}");
     // One target, one line: a value that wrapped would break aoe's KEY=VALUE parse.
+    // `AOE_LLM_TAGS_BIN` is a second line and belongs to the hook, not the target.
     assert_eq!(
-        run.stdout.lines().count(),
+        run.stdout
+            .lines()
+            .filter(|line| !line.starts_with("AOE_LLM_TAGS_BIN="))
+            .count(),
         1,
         "one line per header: {:?}",
         run.stdout

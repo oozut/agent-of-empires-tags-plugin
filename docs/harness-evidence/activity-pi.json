@@ -1,0 +1,160 @@
+{
+  "harness": "pi",
+  "milestone": "M7 — the activity you can actually see",
+  "host": {
+    "aoe": "1.25.0",
+    "plugin": "dev.oozut.llm-tags 0.1.0",
+    "session": "c25683f74c334689",
+    "tool": "pi-proxy",
+    "profile": "main",
+    "project": "armenians"
+  },
+  "measured_at": "2026-11-28",
+  "breaks": [
+    {
+      "id": "no-bin",
+      "what": "the carriers' command line named a variable nothing exported",
+      "before": {
+        "carrier": "harness/skills/aoe-activity/SKILL.md: \"${AOE_LLM_TAGS_BIN:-aoe-llm-tags}\" activity <word>",
+        "grep": "grep -rn AOE_LLM_TAGS_BIN src -> one test asserting the skill mentions it",
+        "effect": "the binary lives at <plugin>/bin/aoe-llm-tags and is not on PATH: the instruction is `command not found`"
+      },
+      "after": {
+        "hook_line": "AOE_LLM_TAGS_BIN=/var/lib/aoe/.config/agent-of-empires/plugins/dev.oozut.llm-tags/bin/aoe-llm-tags",
+        "where": "src/cli.rs::hook, first line, host substrate only",
+        "asserted_by": "tests/cli.rs::the_hook_names_its_own_binary (absolute, exists)"
+      }
+    },
+    {
+      "id": "no-session",
+      "what": "the verb could not tell which session it was in",
+      "before": {
+        "env_in_a_live_session": [
+          "AOE_LLM_TAGS",
+          "AOE_LLM_TAGS_LIVE",
+          "AOE_SESSION_SOURCE"
+        ],
+        "env_absent": [
+          "AOE_SESSION_ID"
+        ],
+        "stderr": "aoe-llm-tags: `activity` needs a session: pass --session <id> or run inside a session (AOE_SESSION_ID)",
+        "exit_code": 2
+      },
+      "after": {
+        "command": "target/debug/aoe-llm-tags activity --show   # no flags, inside the session",
+        "stdout": [
+          "session c25683f74c334689",
+          "  activity explore (exploring, icon compass)",
+          "  explore came from the launch; nothing here has changed it",
+          "  family default (built-in)",
+          "  explore, plan, code, test, debug, review, docs, ops, idle"
+        ],
+        "exit_code": 0,
+        "refusal": "two carriers naming two sessions -> EXIT_USAGE, names both (tests/cli.rs::two_carriers_naming_different_sessions_are_refused)"
+      }
+    },
+    {
+      "id": "inert-copy",
+      "what": "the copy was installed, approved, reported ok, and never read",
+      "before": {
+        "written": [
+          "sessions/c25683f74c334689/pi/APPEND_SYSTEM.md",
+          "sessions/c25683f74c334689/pi/skills/aoe-activity/SKILL.md",
+          "sessions/c25683f74c334689/pi/extensions/aoe-llm-tags.ts"
+        ],
+        "extension_status": "pi ok yes approved (2ee4b401)",
+        "actual_pi_agent_dir": "/var/lib/aoe/.config/onecli/pi_cli/pi-agent (a launcher wrapper's own)",
+        "effect": "neither the reminder nor the skill was loaded, and nothing said so"
+      },
+      "after": {
+        "detection": "the launch reads every binary the session might be — the harness's own name and the command aoe actually ran (`AOE_TOOL`) — looking for an assignment of the harness's config-dir variable, and compares it with the copy it just wrote",
+        "launch_stderr": "<harness> will not read this session's config copy: the `pi` on PATH sets PI_CODING_AGENT_DIR=<dir> before it starts, so the copy is installed and inert. The tag still travels; the activity tool and reminder do not.",
+        "states": [
+          "extension status: installed-bypassed  approved (<sha8>) but not read: `pi` on PATH sets PI_CODING_AGENT_DIR=<dir>",
+          "doctor: extension pi  installed-bypassed  <the same sentence>"
+        ],
+        "asserted_by": [
+          "tests/extension.rs::a_launch_says_when_the_copy_will_not_be_read",
+          "tests/extension.rs::status_and_doctor_call_a_bypassed_copy_installed_bypassed",
+          "tests/extension.rs::a_launch_that_will_read_the_copy_says_nothing_about_bypassing",
+          "src/harness_extension.rs tests: a wrapper that redirects, one that names its own variable, a comment that is not an assignment, and the second candidate name"
+        ],
+        "measured_on_this_host": {
+          "launcher": "/usr/local/bin/pi-proxy (AOE_TOOL), which runs `PI_CODING_AGENT_DIR=\"$ONECLI_PI_CONFIG_DIR\" … exec pi`",
+          "extension_status": "pi  installed-bypassed  yes  approved (a71c9eda) but not read: `pi-proxy` sets PI_CODING_AGENT_DIR=$ONECLI_PI_CONFIG_DIR",
+          "doctor": "[installed-bypassed] extension pi  installed, but `pi-proxy` sets PI_CODING_AGENT_DIR=$ONECLI_PI_CONFIG_DIR before it starts, so this copy is never read — the tags still travel, the activity tool and per-turn line do not",
+          "how": "a throwaway XDG_CONFIG_HOME with the row enabled and approved, so the user's own settings and receipts were not touched",
+          "note": "the value stays `$ONECLI_PI_CONFIG_DIR` rather than an expanded path: the variable is set inside the wrapper, so the name of it is the most useful thing to print"
+        }
+      }
+    },
+    {
+      "id": "row-lags",
+      "what": "the sidebar row only repainted on a host event",
+      "before": {
+        "write": "overrides.toml written by hand at 22:58:47",
+        "live_json": "byte-identical for the next four minutes",
+        "badge": "unchanged; `aoe session show` kept saying Running",
+        "why": "the worker pushes ui.state.set on session.status.changed, session.lifecycle.changed or a pane click — a shell write is none of those"
+      },
+      "after": {
+        "mechanism": "src/worker.rs::Watch polls mtimes+lengths of tags.toml, config.toml, profiles/*/config.toml and each session's overrides.toml, live.json, activity.toml, activity-state.json; a change re-renders that session and ui.state.sets its row",
+        "interval": "activity_watch_interval, default 1 s",
+        "off": "activity_watch = false -> no thread, no extra reads (pre-M7 behaviour)",
+        "asserted_by": [
+          "tests/worker.rs::a_tag_written_mid_session_reaches_the_row_without_an_event",
+          "tests/worker.rs::a_watch_can_be_turned_off",
+          "tests/worker.rs::a_click_on_the_pane_dates_the_value"
+        ],
+        "why_not_a_shell_probe": "the same measurement without a live UI, a container or a sleep: the test writes the files behind the worker's back and waits for the push"
+      }
+    }
+  ],
+  "extension_probe": {
+    "tool": "node tools/check-pi-extension.mjs",
+    "checks": 14,
+    "passed": 14,
+    "covers": [
+      "headers come from the live file",
+      "a revoked bundle sends nothing",
+      "a half-written file loses the tag, not the request",
+      "the run prompt names the value, the family and the words",
+      "no activity set is a sentence, not a blank",
+      "a changed value is said once",
+      "the stale nudge fires once per window and never writes",
+      "activity_nudge = 0 never fires",
+      "the tool writes through $AOE_LLM_TAGS_BIN",
+      "clear is the CLI's clear",
+      "show changes nothing",
+      "a refused word surfaces isError and 'not changed (exit 2)'",
+      "a missing binary says where to look",
+      "the tool is registered with a snippet and a guideline"
+    ]
+  },
+  "not_claimed": [
+    "the sidebar *pixels* were not read back: the observation is the worker's own publish to sessions/<id>/live.json, which is the same repaint it pushes to the host",
+    "a sandboxed launch gets none of this: the copy lives in the app dir, which a container cannot open (docs/carrier-matrix.md)",
+    "the extension half was measured against a fake `pi` (tools/check-pi-extension.mjs), not against the wrapper on this host: that wrapper points pi at an agent dir this plugin never sees, which is exactly the case `installed-bypassed` reports"
+  ],
+  "live_run": {
+    "what": "the same three fixes measured against the installed build, in a real session, after `aoe plugin install`",
+    "session": "c25683f74c334689",
+    "installed_binary": "/var/lib/aoe/.config/agent-of-empires/plugins/dev.oozut.llm-tags/bin/aoe-llm-tags",
+    "identity": {
+      "command": "aoe-llm-tags activity --show   # no flags",
+      "stdout": "session c25683f74c334689\n  activity explore (exploring, icon compass)\n  explore came from the launch; nothing here has changed it"
+    },
+    "row_repaint_without_a_host_event": {
+      "before": "overrides.toml edited by hand, no CLI, no session status change",
+      "observed": "sessions/<id>/live.json still said `code` for 2.0 s, then said `test` at 2.5 s",
+      "interval": "activity_watch_interval = 1 (one poll of 1 s plus the render)",
+      "pre_m7": "the same write left live.json byte-identical for four minutes",
+      "note": "live.json is written by the worker on every publish, so this is the worker reacting — the CLI was not involved in this half"
+    },
+    "provenance": {
+      "after": "activity c25683f74c334689 code",
+      "show": "activity code (coding, icon code) / set just now with `aoe-llm-tags activity`",
+      "live_json": "value=code, note=`set just now with \\`aoe-llm-tags activity\\``"
+    }
+  }
+}

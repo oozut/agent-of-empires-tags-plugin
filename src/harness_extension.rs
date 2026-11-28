@@ -52,7 +52,7 @@ pub const RECEIPT_FILE: &str = "harness-extension.toml";
 /// [`disclosure`] changes in a way a user should see again — every receipt with
 /// an older number stops being enough, and the file the user approves is the
 /// same file.
-pub const DISCLOSURE_VERSION: u32 = 5;
+pub const DISCLOSURE_VERSION: u32 = 6;
 
 /// The default file name inside the harness's extension directory. A row may
 /// override it; the name is ours so it can be recognised and removed.
@@ -452,7 +452,7 @@ pub fn accept(
         harness: harness.to_string(),
         sha256: sha256.to_ascii_lowercase(),
         disclosure_version: DISCLOSURE_VERSION,
-        accepted_at: now_rfc3339(),
+        accepted_at: crate::clock::now_rfc3339(),
         accepted_plugin: plugin_version(),
         tested_harness: harness_version.to_string(),
     };
@@ -736,6 +736,107 @@ pub fn skill_dir(adapter: &Adapter) -> String {
     } else {
         adapter.skill_dir.clone()
     }
+}
+
+/// The variable a launcher uses to point a harness at another config directory.
+///
+/// pi reads its agent dir from this, so a launcher that sets it decides which
+/// directory the session loads — and a copy placed anywhere else is inert.
+pub const AGENT_DIR_ENV: &str = "PI_CODING_AGENT_DIR";
+
+/// The launcher that points the harness at a config dir of its own, and the dir it
+/// names.
+///
+/// Measured on this host (`plan/m7.md` break 3): a session runs a shell wrapper — the
+/// command the adapter launches, or a wrapper further up `PATH` — which exports
+/// [`AGENT_DIR_ENV`] before exec'ing the real binary. The session's copy is then
+/// written, approved, reported `ok`, and never read. The symptom is the worst kind:
+/// nothing errors, the activity simply never changes.
+///
+/// The wrapper is a script, so this reads it, which is the only way to know a
+/// *launch* will be redirected. A real harness binary is not a small text file
+/// containing that assignment, so a row without a wrapper is unaffected, and a
+/// wrapper that stops overriding it stops being reported. `names` is every binary
+/// the launch might be: the harness's own, and the command aoe actually ran
+/// (`AOE_TOOL`), because a proxy launcher names neither.
+pub fn launcher_override(names: &[&str], env: &crate::env::Env) -> Option<(String, String)> {
+    for name in names {
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(dir) = agent_dir_override(name, env) {
+            return Some(((*name).to_string(), dir));
+        }
+    }
+    None
+}
+
+/// What the script called `harness` on `PATH` sets, if it is one.
+pub fn agent_dir_override(harness: &str, env: &crate::env::Env) -> Option<String> {
+    let binary = which_on_path(harness, env)?;
+    // A wrapper is a few kilobytes of shell; a real binary is megabytes of ELF, and
+    // reading it to search for a variable name would be both slow and wrong.
+    let meta = std::fs::metadata(&binary).ok()?;
+    if meta.len() > 256 * 1024 {
+        return None;
+    }
+    let body = std::fs::read_to_string(&binary).ok()?;
+    let assignment = format!("{AGENT_DIR_ENV}=");
+    let value = body
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .find_map(|line| line.split_once(&assignment).map(|(_, rest)| rest.trim()))?
+        // `X=/dir`, `X="/dir"` and `X="$VAR" \` are all one assignment: take the
+        // first word and let the quotes go, or `\` ends up in the message.
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .trim_matches(|ch| ch == '"' || ch == '\'' || ch == ';')
+        .to_string();
+    if value.is_empty() {
+        return None;
+    }
+    // A wrapper usually names a variable of its own (`"$ONECLI_PI_CONFIG_DIR"`), so
+    // expand it when this process knows it and quote it as written when it does not:
+    // either way the message points at the directory that wins, and a reader of the
+    // script can find the name in it.
+    Some(expand(&value, env))
+}
+
+/// `$NAME` / `${NAME}` in a shell value, looked up in `env`.
+fn expand(value: &str, env: &crate::env::Env) -> String {
+    let trimmed = value
+        .strip_prefix("${")
+        .and_then(|rest| rest.strip_suffix('}'))
+        .or_else(|| value.strip_prefix('$'));
+    match trimmed {
+        Some(name)
+            if !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_') =>
+        {
+            env.non_empty(name)
+                .map(str::to_string)
+                .unwrap_or_else(|| value.to_string())
+        }
+        _ => value.to_string(),
+    }
+}
+
+/// `name` on `PATH`, as the shell inside a session would find it.
+fn which_on_path(name: &str, env: &crate::env::Env) -> Option<String> {
+    let path = env
+        .non_empty("PATH")
+        .map(str::to_string)
+        .or_else(|| std::env::var("PATH").ok())?;
+    for dir in path.split(':') {
+        if dir.is_empty() {
+            continue;
+        }
+        let candidate = std::path::Path::new(dir).join(name);
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+    }
+    None
 }
 
 /// The skill's subdir inside the config copy: `skills/aoe-activity`.
@@ -1137,6 +1238,7 @@ pub fn write_live(
     session_id: &str,
     resolved: &[ResolvedHeader],
     enabled: bool,
+    activity: Option<&serde_json::Value>,
 ) -> Result<PathBuf, String> {
     let path = live_path(app_dir, session_id);
     let targets: Vec<serde_json::Value> = resolved
@@ -1149,12 +1251,15 @@ pub fn write_live(
             })
         })
         .collect();
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "session_id": session_id,
-        "generated_at": now_rfc3339(),
+        "generated_at": crate::clock::now_rfc3339(),
         "enabled": enabled,
         "targets": targets,
     });
+    if let (Some(activity), Some(body)) = (activity, body.as_object_mut()) {
+        body.insert("activity".to_string(), activity.clone());
+    }
     // The worker rewrites this file whenever the session's tags change, and the
     // extension re-reads it when its mtime moves. A write that would not change
     // what it says is therefore worth skipping: it saves a read per request and
@@ -1163,6 +1268,7 @@ pub fn write_live(
         if let Ok(existing) = serde_json::from_str::<serde_json::Value>(&existing) {
             if existing.get("enabled") == body.get("enabled")
                 && existing.get("targets") == body.get("targets")
+                && existing.get("activity") == body.get("activity")
             {
                 return Ok(path);
             }
@@ -1184,6 +1290,7 @@ pub fn write_live(
 /// of the file: a tag edited while the session runs reaches the *next request*
 /// without a relaunch, and a revoke flips `enabled` so the same session stops
 /// sending dynamic values on its next request instead of at its next launch.
+#[allow(clippy::too_many_arguments)]
 pub fn refresh_live(
     app_dir: &Path,
     session_id: &str,
@@ -1191,13 +1298,14 @@ pub fn refresh_live(
     intent: &[String],
     resolved: &[ResolvedHeader],
     home: Option<&Path>,
+    activity: Option<&serde_json::Value>,
 ) -> Option<Result<PathBuf, String>> {
     // No file means this session never got an extension: writing one now would
     // invent a delivery the launch did not set up.
     live_path(app_dir, session_id).exists().then(|| {
         let enabled =
             adapter.is_some_and(|adapter| plan(adapter, intent, app_dir, session_id, home).is_ok());
-        write_live(app_dir, session_id, resolved, enabled)
+        write_live(app_dir, session_id, resolved, enabled, activity)
     })
 }
 
@@ -1281,9 +1389,11 @@ pub fn disclosure(plan: &Plan, harness_version: &str) -> String {
                 format!(
                     "read one JSON file this plugin writes (live.json: the session's tags and its\n\
                      current activity) and set the {harness} request headers from it on each model \
-                     request;\nand, {source}, run `aoe-llm-tags activity <phase>` when the agent \
-                     judges the\nwork has moved on — that command only writes this session's own \
-                     tag."
+                     request;\nregister one tool, `aoe_activity`, that runs this plugin's own \
+                     binary (`aoe-llm-tags\nactivity <phase>`) to write this session's own tag; and \
+                     {source} say what the\nactivity is — one line when a run starts, one when the \
+                     value changes, one reminder if\nit goes stale. A command only ever writes this \
+                     session's own tag."
                 )
             } else {
                 format!(
@@ -1309,8 +1419,8 @@ pub fn disclosure(plan: &Plan, harness_version: &str) -> String {
                  \n\
                  It does: {does}\n\
                  It does not: read your prompts, transcript, files or credentials; send anything\n\
-                 outside the session's requests; open a socket; or write anywhere except the files\n\
-                 above{only_managed}.\n\
+                 outside the session's requests; open a socket; run any program other than this\n\
+                 plugin's own binary; or write anywhere except the files above{only_managed}.\n\
                  To undo: run `aoe-llm-tags extension disable {harness}`, which removes every path\n\
                  above, and set `{SETTING} = []` so new sessions do not use it.{running}\n\
                  \n\
@@ -1453,38 +1563,6 @@ fn valid_sha(text: &str) -> bool {
     text.len() == 64 && text.chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
-/// `YYYY-MM-DDTHH:MM:SSZ`, from the system clock. Hand-rolled like the rest of
-/// this crate's small primitives: a timestamp here is informational, and a date
-/// crate for one line is not worth the dependency.
-fn now_rfc3339() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as i64)
-        .unwrap_or(0);
-    let (year, month, day) = civil_from_days(secs.div_euclid(86_400));
-    let rem = secs.rem_euclid(86_400);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rem / 3_600,
-        (rem % 3_600) / 60,
-        rem % 60
-    )
-}
-
-/// Days since 1970-01-01 → `(year, month, day)` (Howard Hinnant's civil_from_days).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if month <= 2 { year + 1 } else { year }, month, day)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1528,13 +1606,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         crate::private::create_dir(&dir).expect("temp dir");
         dir
-    }
-
-    #[test]
-    fn a_known_day_renders_as_a_date() {
-        // 2026-11-07 is 20764 days after the epoch.
-        assert_eq!(civil_from_days(20_764), (2026, 11, 7));
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
     }
 
     #[test]
@@ -1776,5 +1847,74 @@ mod tests {
         assert_eq!(one, bundle_sha(&user_row(), Carrier::User).expect("sha"));
         // A session-scope approval is not a user-scope one.
         assert_ne!(one, bundle_sha(&user_row(), Carrier::Session).expect("sha"));
+    }
+
+    // --- a launcher that redirects the harness --------------------------------
+    //
+    // `plan/m7.md` break 3: the command a session runs is a shell wrapper that
+    // exports its own config dir, so the copy is written, approved, `ok` — and never
+    // read. The wrapper is the only place that fact exists, so these tests are about
+    // reading a script correctly rather than about any one harness's name.
+
+    fn launcher(body: &str) -> (std::path::PathBuf, crate::env::Env) {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let root =
+            std::env::temp_dir().join(format!("llm-tags-launcher-{}-{n}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        let script = bin.join("proxy");
+        std::fs::write(&script, body).expect("script");
+        let env = crate::env::Env::new([("PATH", bin.to_string_lossy().as_ref())]);
+        (root, env)
+    }
+
+    #[test]
+    fn a_wrapper_that_redirects_the_config_dir_is_named_with_its_directory() {
+        let (root, env) = launcher(
+            "#!/bin/sh\n# a launcher\nexport PI_CODING_AGENT_DIR=/opt/other/agent\nexec harness \"$@\"\n",
+        );
+        assert_eq!(
+            launcher_override(&["proxy"], &env),
+            Some(("proxy".to_string(), "/opt/other/agent".to_string()))
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_wrapper_that_names_its_own_variable_is_read_the_same_way() {
+        // The shape this host's proxy has: quoted, indirection, backslash-continued
+        // command prefix. A reader that only handled `X=/dir` reported `$VAR" \`.
+        let (root, env) = launcher(
+            "#!/bin/sh\n  PI_CODING_AGENT_DIR=\"$PROXY_DIR\" \\\n    exec harness \"$@\"\n",
+        );
+        assert_eq!(
+            launcher_override(&["proxy"], &env),
+            Some(("proxy".to_string(), "$PROXY_DIR".to_string()))
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_comment_about_the_variable_is_not_an_assignment() {
+        let (root, env) =
+            launcher("#!/bin/sh\n# PI_CODING_AGENT_DIR=/not/this\nexec harness \"$@\"\n");
+        assert_eq!(launcher_override(&["proxy"], &env), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_harness_itself_is_tried_before_giving_up() {
+        // Two names, the second one a wrapper: an adapter whose own name is not on
+        // PATH still gets its launcher read.
+        let (root, env) = launcher(
+            "#!/bin/sh\nexport PI_CODING_AGENT_DIR=/opt/other/agent\nexec harness \"$@\"\n",
+        );
+        assert_eq!(
+            launcher_override(&["absent", "proxy"], &env).map(|(name, _)| name),
+            Some("proxy".to_string())
+        );
+        assert_eq!(launcher_override(&["absent"], &env), None);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -22,6 +22,12 @@ vocabulary this project invented, and both are equally valid.
 
 ## How to set it
 
+The shortest way is the tool, if this harness has one: `aoe_activity` with `value: "<word>"`
+(`show: true` to read the family, `clear: true` to drop it). It runs the same command as below
+through the same validation, and its reply tells you where the session now stands.
+
+From a shell, the command is:
+
 ```sh
 "${AOE_LLM_TAGS_BIN:-aoe-llm-tags}" activity <word>
 ```

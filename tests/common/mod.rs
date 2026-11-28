@@ -54,10 +54,10 @@ impl Sandbox {
             "XDG_CONFIG_HOME".to_string(),
             root.join("config").display().to_string(),
         );
-        env.insert(
-            "PATH".to_string(),
-            "/usr/local/bin:/usr/bin:/bin".to_string(),
-        );
+        // `/usr/local/bin` is deliberately absent: on a host with a proxy launcher
+        // there, a sandbox that could see it would answer questions about *this*
+        // machine instead of about the fixture.
+        env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
         let mut sandbox = Self { root, env };
         // The fixture session sits in `<root>/project`, a checkout: an empty
         // `.git` is a checkout too, which is exactly what the git gate asks for.
@@ -119,6 +119,13 @@ impl Sandbox {
         let path = self.config_path(profile);
         fs::create_dir_all(path.parent().unwrap()).expect("config dir");
         fs::write(path, body).expect("config");
+    }
+
+    /// Drop a variable the sandbox sets by default, for the tests about what the
+    /// CLI does when a carrier is *missing* — a live pi session, for instance,
+    /// has no `AOE_SESSION_ID`.
+    pub fn unset(&mut self, key: &str) {
+        self.env.remove(key);
     }
 
     /// Replace the fake session this sandbox reports: the session row beats the

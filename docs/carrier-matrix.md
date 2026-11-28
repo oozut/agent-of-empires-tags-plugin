@@ -12,8 +12,14 @@ read, must not look the same as a row that works.
 | **activity skill** | the `aoe-activity` skill the agent reads to know it may declare what it is doing | approval-gated: `<app dir>/skills/aoe-activity/SKILL.md`, placed in the session copy or in the harness's own config |
 | **reminder** | one always-loaded paragraph saying the same, for the agent that never reads skills | `harness/activity.append.md`, placed in `APPEND_SYSTEM.md` / `AGENTS.md` / `CLAUDE.md` / … |
 | **per-request update** | a tag edited mid-session reaches the *next* request without a relaunch | an in-process extension that re-reads `live.json` (only `pi` ships one) |
+| **way to write it** | a command an agent or a person can actually run from the session's shell | `AOE_LLM_TAGS_BIN`, exported by the launch, or `aoe-llm-tags` on `PATH` |
 
 Two facts decide the whole table.
+
+Three of the four things also need a **launch that reads them**. A harness pointed at another
+config directory by a wrapper on `PATH` (measured on this host: the `pi` there is a shell script
+that exports its own `PI_CODING_AGENT_DIR`) gets none of the copy-based carriers, and the row
+says `installed-bypassed` rather than `ok` — see §What a row may say.
 
 **1. The substrate decides whether the session copy exists.** aoe runs `before_session` for a host
 launch and `before_start` for a sandboxed one, and a container cannot open anything under this
@@ -74,7 +80,10 @@ unverified and ships nothing.
 
 **`pi` — the only row that is complete on the host and thin in a sandbox.** Host: the launch
 writes this session's `models.json`, `APPEND_SYSTEM.md`, the skill and the extension, and exports
-`PI_CODING_AGENT_DIR` and `AOE_LLM_TAGS_LIVE`, so an edit reaches the next request. Sandbox: the
+`PI_CODING_AGENT_DIR` and `AOE_LLM_TAGS_LIVE`, so an edit reaches the next request. The extension
+also registers an `aoe_activity` tool and states the current activity once per change, so the
+agent can write the value itself rather than only being told it exists
+(`docs/harness-adapters.md` §pi). Sandbox: the
 tag still travels, because aoe seeds `~/.pi/agent/models.json` into the container and that header
 is a **command value** (`!v="${AOE_LLM_TAGS-}"; …`) evaluated there; the skill, the reminder and
 the extension do not, and the hook says so on stderr. This is the one row measured end to end
@@ -124,6 +133,12 @@ each has one sentence that is true of the whole row:
 | `installed` | `session` scope, host launch | “Installed for launches on this machine” | “In this session's private config copy: `<files>`. A sandboxed launch reads none of it — aoe does not mount this directory into the container.” |
 | `installed-sandbox` | `user` scope, carriers land in a seeded directory | “Installed in your own `<harness>` config” | “`<files>`. aoe copies this into a sandboxed session's container, so the skill and the reminder arrive there too.” |
 | `installed-host-only` | `user` scope, carriers land in a directory aoe does not seed (`opencode`, `droid`) | “Installed in your own `<harness>` config” | “`<files>`. A sandboxed launch does not get these: aoe seeds only `<list>` for this harness.” |
+| `installed-bypassed` | the copy was written, but the harness on `PATH` is a launcher that exports its own config directory | “Installed, but not read” | “The `<harness>` on `PATH` sets `PI_CODING_AGENT_DIR=<dir>` before it starts, so this copy is never loaded. The tag still travels; the activity tool and the per-turn line do not.” |
+
+`installed-bypassed` is the state that exists because "installed" was not enough: the file is on
+disk, the receipt is valid, `doctor` said `ok`, and the launch loaded nothing. It is detected by
+reading the launcher — a shell script that assigns the harness's config-dir variable — which is
+the only place that fact is visible before the process starts.
 
 Three things a row must never do, because each is a claim the code does not back:
 
@@ -148,5 +163,11 @@ Three things a row must never do, because each is a claim the code does not back
   source, not probed per harness. The columns that are the plugin's own (`pi`, `opencode`,
   `vibe` copies; `interpolates`) are covered by `tests/`; the columns that are aoe's
   (`seed_dirs`) are not, and a change there changes this table without changing this plugin.
+- **Measured** — the `pi` extension against a fake `pi`: `node tools/check-pi-extension.mjs`
+  drives the shipped `harness/pi.ts` and asserts what it sends, what it writes, and what it
+  refuses to write (14 checks; the header, the tool, and the two sentences it may add).
+- **Measured** — a tag written by the CLI reaching the row without a host event: a worker test
+  writes `activity-state.json`/`overrides.toml` behind the worker's back and waits for the
+  watcher's repaint (`tests/worker.rs`, `a_tag_written_mid_session_reaches_the_row_without_an_event`).
 - **Re-measure** — `tools/probe-session.sh <agent>` for a host launch per harness,
   `tools/probe-sandbox.sh` for the container side.

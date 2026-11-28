@@ -202,6 +202,27 @@ Acceptance:
    mid-session.
 5. A missing repository file is silent, and nothing a repository declares can fail a launch.
 
+## M7: the activity you can see → `m7.md`
+
+M5 and M6 built the activity end to end and in a real session none of it moved: the carriers named
+a command nothing exports and that is not on `PATH`, the verb could not tell which session it was
+in, the instruction was written into a config copy the launcher's `PI_CODING_AGENT_DIR` bypassed,
+and the row only repainted when the host reported a status change. M7 makes the verb reachable and
+self-identifying, lets the worker notice a write, gives the agent a tool and a per-turn line
+instead of a paragraph read once, and makes a bypassed carrier say so.
+
+Acceptance:
+
+1. `aoe-llm-tags activity code` works from a plain shell inside a session — no flags, no `PATH`
+   edit, no relaunch — and refuses rather than guessing when the environment names two sessions.
+2. The sidebar row shows the new value within one watch interval of the write, without a status
+   change and without a relaunch, asserted through the host's `plugins.uiState`.
+3. The agent has a tool and a per-turn line naming the current value; a nudge after N unchanged
+   turns is a sentence, never a write.
+4. A carrier the harness does not read is `installed-bypassed` in `extension status` and in
+   `doctor`, while the tag still travels.
+5. Nothing new infers an activity: every value was written by the agent or the person (§5b).
+
 ## Upstream
 
 Recorded for a future host release, not work this plugin can do:
@@ -214,6 +235,10 @@ Recorded for a future host release, not work this plugin can do:
   capability name covers "install executable code into a harness's config".
 - Per-platform `bin` in `ReleaseBinary` (Windows), and a `PluginSource::Local` release path
   (`plan/roadmap.md` §3, §4).
+- A live-status snapshot call, or a finer event than `session.status.changed`. Today the worker
+  cannot ask the host for one session's current state, and a status change made by the CLI is only
+  reported at the next poll, so M7's watcher polls the plugin's own files instead
+  (`plan/m7.md` T01).
 
 ## Open decisions
 

@@ -22,12 +22,12 @@ use llm_tags::harness_extension::DISCLOSURE_VERSION;
 /// bytes, so a new digest invalidates every receipt and asks them again. Update
 /// this constant together with `DISCLOSURE_VERSION` when the bundle's behaviour
 /// changes, and with nothing else when only its comments do.
-const BUNDLE_SHA256: &str = "2ee4b401717377ac1b41203e567e389251ded1e15dd6b4870108709379f83805";
+const BUNDLE_SHA256: &str = "a71c9edad23fa96a763f5c682d2c5e31844b46c3847b7c5b23c807c5e57c175a";
 
 /// The digest pinned for the same carriers in a harness's own config: the same
 /// skill and reminder, placed under `~/.claude` instead of a session copy, so a
 /// different grant and a different digest.
-const USER_BUNDLE_SHA256: &str = "d1b0c64984846210604f3b36001034f12a51cf656eae6e96001c370c873ae0b0";
+const USER_BUNDLE_SHA256: &str = "a9b7fab16a538d547b6df1fcd766a7113d45a65c7549362b9a3afaad3fff1753";
 
 /// The first row whose carriers go into the user's own config, with the paths a
 /// user-scope approval writes. Taken from the table, not spelled here: the row
@@ -897,4 +897,173 @@ fn the_disclosure_describes_exactly_what_the_row_carries() {
             }
         }
     }
+}
+
+/// The extension is the only carrier that can name the current activity to the
+/// agent on every turn and offer it a tool, and the live file is the only channel
+/// it has. What it carries is therefore a contract: the pinned family's words, the
+/// value as it stands, and where that value came from — never a word of its own.
+#[test]
+fn the_live_file_names_the_activity_and_the_words_this_session_accepts() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(&wanted());
+    sandbox.write_pi_models(r#"{"providers":{"litellm":{"models":[{"id":"m1"}]}}}"#);
+    approve(&sandbox);
+    let run = sandbox.run(&["hook"]);
+    run.assert_ok();
+    let live = PathBuf::from(emitted(&run.lines(), "AOE_LLM_TAGS_LIVE").expect("the live line"));
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(&live).expect("live.json")).expect("json")
+    };
+
+    let body = read();
+    let activity = &body["activity"];
+    assert_eq!(activity["family"], "default", "{body}");
+    assert_eq!(activity["value"], serde_json::Value::Null, "{body}");
+    assert_eq!(
+        activity["note"], "nothing is set for this session",
+        "{body}"
+    );
+    assert_eq!(activity["nudge"], 8, "{body}");
+    let words: Vec<&str> = activity["words"]
+        .as_array()
+        .expect("words")
+        .iter()
+        .filter_map(|word| word["key"].as_str())
+        .collect();
+    assert_eq!(
+        words,
+        vec!["explore", "plan", "code", "test", "debug", "review", "docs", "ops", "idle"],
+        "{body}"
+    );
+    // The transition sentences travel too: they are what the agent chooses by, and
+    // it should not have to be told them twice.
+    assert!(
+        activity["words"][0]["when"]
+            .as_str()
+            .is_some_and(|when| !when.is_empty()),
+        "{body}"
+    );
+
+    // A write through the verb refreshes the same block, so the next turn's line
+    // says the new value instead of the launch's.
+    sandbox.run(&["activity", "test"]).assert_ok();
+    let body = read();
+    assert_eq!(body["activity"]["value"], "test", "{body}");
+    assert_eq!(body["activity"]["label"], "testing", "{body}");
+    assert!(
+        body["activity"]["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("with `aoe-llm-tags activity`"),
+        "{body}"
+    );
+}
+
+// --- a copy the launcher will not read --------------------------------------
+//
+// Measured on this host (`plan/m7.md` break 3): the `pi` on PATH is a wrapper that
+// exports PI_CODING_AGENT_DIR of its own, so the copy the launch writes is never
+// read — and nothing said so. These three tests are the three surfaces that now do.
+
+#[test]
+fn a_launch_says_when_the_copy_will_not_be_read() {
+    let mut sandbox = Sandbox::new();
+    let bin = sandbox.path("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let script = bin.join("pi");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nexport PI_CODING_AGENT_DIR=/opt/wrapper/agent\nexec /usr/lib/pi \"$@\"\n",
+    )
+    .expect("wrapper");
+    let mut mode = std::fs::metadata(&script).expect("metadata").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
+    std::fs::set_permissions(&script, mode).expect("chmod");
+    let path = format!("{}:{}", bin.display(), sandbox.env["PATH"]);
+    sandbox.env.insert("PATH".to_string(), path);
+    sandbox.write_config(&wanted());
+    sandbox.write_pi_models(r#"{"providers":{"litellm":{"models":[{"id":"m1"}]}}}"#);
+    approve(&sandbox);
+
+    let run = sandbox.run(&["hook"]);
+    // The launch is never aborted for this: the tag still travels.
+    run.assert_ok();
+    run.assert_contains("will not read this session's config copy");
+    run.assert_contains("PI_CODING_AGENT_DIR=/opt/wrapper/agent");
+    assert!(
+        emitted(&run.lines(), "AOE_LLM_TAGS").is_some(),
+        "the tag still travels: {}",
+        run.stdout
+    );
+}
+
+#[test]
+fn status_and_doctor_call_a_bypassed_copy_installed_bypassed() {
+    let mut sandbox = Sandbox::new();
+    let bin = sandbox.path("bin");
+    std::fs::create_dir_all(&bin).expect("bin");
+    let script = bin.join("pi");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nexport PI_CODING_AGENT_DIR=/opt/wrapper/agent\nexec /usr/lib/pi \"$@\"\n",
+    )
+    .expect("wrapper");
+    let mut mode = std::fs::metadata(&script).expect("metadata").permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o755);
+    std::fs::set_permissions(&script, mode).expect("chmod");
+    let path = format!("{}:{}", bin.display(), sandbox.env["PATH"]);
+    sandbox.env.insert("PATH".to_string(), path);
+    sandbox.write_config(&wanted());
+    sandbox.write_pi_models(r#"{"providers":{"litellm":{"models":[{"id":"m1"}]}}}"#);
+    approve(&sandbox);
+
+    let status = sandbox.run(&["extension", "status"]);
+    status.assert_ok();
+    assert!(
+        status.stdout.contains("installed-bypassed"),
+        "{}",
+        status.stdout
+    );
+    assert!(
+        status.stdout.contains("/opt/wrapper/agent"),
+        "the row names the directory that wins: {}",
+        status.stdout
+    );
+
+    let doctor = sandbox.doctor(&[]);
+    assert!(
+        doctor.stdout.contains("installed-bypassed"),
+        "{}",
+        doctor.stdout
+    );
+    assert!(
+        doctor.stdout.contains("/opt/wrapper/agent"),
+        "{}",
+        doctor.stdout
+    );
+}
+
+/// And a copy the launcher *will* read stays plain `ok`: the warning is about a
+/// fact, not about extensions in general.
+#[test]
+fn a_launch_that_will_read_the_copy_says_nothing_about_bypassing() {
+    let sandbox = Sandbox::new();
+    sandbox.write_config(&wanted());
+    sandbox.write_pi_models(r#"{"providers":{"litellm":{"models":[{"id":"m1"}]}}}"#);
+    approve(&sandbox);
+    let run = sandbox.run(&["hook"]);
+    run.assert_ok();
+    assert!(
+        !run.stderr.contains("will not read"),
+        "no harness is on this sandbox's PATH: {}",
+        run.stderr
+    );
+    let status = sandbox.run(&["extension", "status"]);
+    status.assert_ok();
+    assert!(
+        !status.stdout.contains("installed-bypassed"),
+        "{}",
+        status.stdout
+    );
 }

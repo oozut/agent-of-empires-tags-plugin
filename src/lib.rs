@@ -11,6 +11,7 @@ pub mod activity;
 pub mod adapters;
 pub mod artifacts;
 pub mod cli;
+pub mod clock;
 pub mod doctor;
 pub mod env;
 pub mod gitinfo;
