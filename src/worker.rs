@@ -22,6 +22,8 @@ pub const METHOD_NOT_FOUND: i64 = -32601;
 pub fn run() -> i32 {
     let env = Env::current();
     let (tx, rx) = std::sync::mpsc::channel::<String>();
+    // Two senders: stdin's reader, and the watcher this worker may start later.
+    let wake = tx.clone();
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
         for line in stdin.lock().lines() {
@@ -38,9 +40,11 @@ pub fn run() -> i32 {
     let mut host = Host {
         env,
         rx,
+        wake,
         stdout: std::sync::Mutex::new(std::io::stdout()),
         pending: std::collections::HashMap::new(),
         tabs: std::collections::HashMap::new(),
+        watch: None,
         next_id: 1_000_000,
     };
     // Publish before reading anything: a spawned worker owns a fresh UI generation,
@@ -56,14 +60,137 @@ pub fn run() -> i32 {
 struct Host {
     env: Env,
     rx: std::sync::mpsc::Receiver<String>,
+    /// A clone of the same channel [`Host::rx`] reads, so a thread of this
+    /// plugin's own can wake the main loop. It carries a line shaped like a host
+    /// notification, which is what a wake-up is: "something may have changed, look
+    /// again".
+    wake: std::sync::mpsc::Sender<String>,
     stdout: std::sync::Mutex<std::io::Stdout>,
     pending: std::collections::HashMap<i64, std::sync::mpsc::Sender<serde_json::Value>>,
     /// Which tab of the one LLM Tags pane each session is showing. The host has
     /// no tab kind in its pane vocabulary, so the open tab is the worker's own
     /// state: a click on a tab row stores it here and republishes.
     tabs: std::collections::HashMap<String, String>,
+    watch: Option<Watch>,
     next_id: i64,
 }
+
+/// The file watcher that repaints the row when a file this plugin owns changes.
+///
+/// The host sends three events — status, lifecycle, and the ping after a session
+/// starts — and none of them says "that session's `overrides.toml` was edited".
+/// A tag written by `aoe-llm-tags activity code` therefore reached the file and
+/// the next request (the live file is refreshed instantly) while the row kept
+/// showing the launch value until some unrelated event happened to repaint it.
+/// Watching the plugin's own directory is the smallest thing that closes that gap
+/// without asking the host for an event it does not have.
+struct Watch {
+    /// The last state somebody rendered. The main loop writes it after each
+    /// publish, so a change seen here is one no surface has drawn yet.
+    state: std::sync::Arc<std::sync::Mutex<WatchState>>,
+    /// `activity_watch`: a setting can turn the watcher off without stopping the
+    /// thread (nothing here is worth a shutdown protocol).
+    enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// `activity_watch_interval`, in milliseconds, re-read every tick so editing
+    /// the setting takes effect on the running worker.
+    interval_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// What the watched files looked like: path, mtime (nanoseconds) and length.
+///
+/// Length is part of the identity on purpose. Two writes inside the same
+/// filesystem timestamp tick would otherwise look like one, and "the row did not
+/// move" is exactly the bug this exists to fix.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct WatchState(Vec<(String, u64, u64)>);
+
+impl WatchState {
+    /// Every file a surface is derived from: the per-session overrides, live and
+    /// activity files, and the level/AoE tag files above them.
+    fn scan(root: &std::path::Path) -> Self {
+        let mut watched: Vec<(String, u64, u64)> = Vec::new();
+        let mut add = |path: std::path::PathBuf| {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                return;
+            };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|age| age.as_nanos() as u64)
+                .unwrap_or(0);
+            watched.push((path.display().to_string(), mtime, meta.len()));
+        };
+        add(root.join(crate::levels::FILE));
+        add(root.join(crate::settings::GLOBAL_CONFIG));
+        if let Ok(entries) = std::fs::read_dir(root.join("profiles")) {
+            for entry in entries.flatten() {
+                add(entry.path().join("config.toml"));
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir(root.join("sessions")) {
+            for entry in entries.flatten() {
+                add(entry.path().join(crate::session_tags::FILE));
+                add(entry.path().join(crate::harness_extension::LIVE_FILE));
+                add(entry.path().join(crate::activity::FILE));
+                add(entry.path().join(crate::activity::STATE_FILE));
+            }
+        }
+        watched.sort();
+        Self(watched)
+    }
+}
+
+impl Watch {
+    /// Start the watcher, or leave the one already running in place and only
+    /// retune it: a second thread would double every repaint.
+    fn start(
+        &mut self,
+        root: &std::path::Path,
+        interval: std::time::Duration,
+        wake: std::sync::mpsc::Sender<String>,
+    ) {
+        self.interval_ms.store(
+            interval.as_millis().max(1) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let state = std::sync::Arc::clone(&self.state);
+        let enabled = std::sync::Arc::clone(&self.enabled);
+        let interval_ms = std::sync::Arc::clone(&self.interval_ms);
+        let root = root.to_path_buf();
+        std::thread::spawn(move || loop {
+            let millis = interval_ms
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .max(1);
+            std::thread::sleep(std::time::Duration::from_millis(millis));
+            if !enabled.load(std::sync::atomic::Ordering::Relaxed) {
+                continue;
+            }
+            let now = WatchState::scan(&root);
+            let changed = {
+                let mut last = match state.lock() {
+                    Ok(last) => last,
+                    Err(_) => continue,
+                };
+                if *last == now {
+                    false
+                } else {
+                    *last = now;
+                    true
+                }
+            };
+            if changed && wake.send(WATCH_WAKE.to_string()).is_err() {
+                // The main loop is gone, and so is the worker.
+                return;
+            }
+        });
+    }
+}
+
+/// The line the watcher feeds itself through the host channel. It is a
+/// notification with a method no surface claims, so it takes the ordinary path:
+/// no reply is expected, and the handler republishes.
+const WATCH_WAKE: &str = r#"{"jsonrpc":"2.0","method":"runtime.llm_tags.files_changed"}"#;
 
 impl Host {
     fn write_line(&self, value: &serde_json::Value) {
@@ -224,7 +351,44 @@ impl Host {
         };
         if let Err(err) = result {
             eprintln!("{command} for session {session}: {err}");
+            return;
         }
+        // A click that changes the activity is a write like any other, so the record
+        // that dates it is written here too: without it the row would keep saying
+        // the value "came from the launch" about one somebody just set by hand.
+        self.record_activity_write(&app_dir, session, command, params);
+    }
+
+    /// Note *when* the pane last changed this session's activity, and that it was
+    /// the pane that did it.
+    fn record_activity_write(
+        &self,
+        app_dir: &std::path::Path,
+        session: &str,
+        command: &str,
+        params: &serde_json::Value,
+    ) {
+        let origin = crate::activity::ORIGIN_PANE;
+        if command == "tags.reset" {
+            let _ = crate::activity::record(app_dir, session, None, origin);
+            return;
+        }
+        let key = params
+            .get("key")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if key != crate::activity::KEY {
+            return;
+        }
+        let value = (command == "tag.set")
+            .then(|| {
+                params
+                    .get("value")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
+            .flatten();
+        let _ = crate::activity::record(app_dir, session, value.as_deref(), origin);
     }
 
     /// Which tab of the pane a session shows. A tab is UI state, never written to
@@ -475,6 +639,10 @@ impl Host {
         // The row's flag is a display choice, so it is read here like the other
         // global settings and validated by the same parser every surface uses.
         let activity_badge_val = setting(self, "activity_badge");
+        // The watcher is a refresh choice too: whether the row follows a file the
+        // agent just wrote, and how often it looks.
+        let activity_watch_val = setting(self, "activity_watch");
+        let activity_watch_interval_val = setting(self, "activity_watch_interval");
         // These are per_project; fetch the global value once as a fallback for a
         // session with no project, or for a key the project did not set.
         let per_project_global = [
@@ -496,6 +664,8 @@ impl Host {
             ("rules", rules_val),
             ("session_tagging", session_tagging_val),
             ("activity_badge", activity_badge_val),
+            ("activity_watch", activity_watch_val),
+            ("activity_watch_interval", activity_watch_interval_val),
             ("harness_extension", harness_extension_val.clone()),
         ] {
             if let Some(value) = value {
@@ -507,6 +677,10 @@ impl Host {
 
         let flags = Flags::from_given(&Given::default(), &self.env);
         let app_dir = crate::settings::app_dir(&self.env);
+        // The global settings as the host handed them back, parsed once for the two
+        // decisions that are the same for every session: whether the row follows a
+        // file, and how often it looks.
+        let global = resolver::Settings::from_table(&table, Vec::new());
         // The two overlays above a session, read once per publish: the pane shows
         // their entries and the resolver folds them in per session, so both use
         // this one copy.
@@ -607,6 +781,13 @@ impl Host {
             // file true: an edit reaches the next request, and a revoke flips
             // `enabled` without waiting for a relaunch.
             if let Ok(app_dir) = &app_dir {
+                let activity_block = crate::activity::live_block(
+                    app_dir,
+                    &id,
+                    &snap.families,
+                    &snap.tags,
+                    snap.settings.activity_nudge,
+                );
                 if let Some(Err(why)) = crate::harness_extension::refresh_live(
                     app_dir,
                     &id,
@@ -614,6 +795,7 @@ impl Host {
                     &snap.settings.harness_extension,
                     &snap.resolved,
                     crate::harness_extension::home().as_deref(),
+                    Some(&activity_block),
                 ) {
                     eprintln!("{id}: {why}");
                 }
@@ -678,12 +860,22 @@ impl Host {
             // empty `items` list — the host renders nothing, and a flag pushed
             // before a setting change cannot be left behind.
             let badge_mode = snap.settings.activity_badge.as_str();
+            // Where the value came from, in one sentence: `set 4m ago from the AoE
+            // pane`, `explore came from the launch`. The tag says what; only this
+            // says whether what you are looking at is fresh.
+            let origin_note = app_dir
+                .as_ref()
+                .ok()
+                .map(|dir| crate::activity::note(dir, &id, activity.map(|now| now.key.as_str())));
             let badge_payload = match (badge_mode, activity) {
                 ("off", _) | (_, None) => serde_json::json!({"items": []}),
                 (mode, Some(activity)) => {
                     let mut item = serde_json::json!({
                         "tone": activity.tone,
-                        "tooltip": format!("activity: {}", activity.key),
+                        "tooltip": match &origin_note {
+                            Some(note) => format!("activity: {} \u{00b7} {note}", activity.key),
+                            None => format!("activity: {}", activity.key),
+                        },
                     });
                     // `icon` is the narrow form and `text` the one a terminal can
                     // draw: the host drops an icon it cannot render, so `both` is
@@ -938,6 +1130,15 @@ impl Host {
                 },
                 "tone": "neutral",
             }));
+            // Where the value above came from, after the family: the words first,
+            // then whether what you are looking at is fresh or inherited.
+            if let Some(note) = &origin_note {
+                activity_children.push(serde_json::json!({
+                    "kind": "note",
+                    "text": note,
+                    "tone": "neutral",
+                }));
+            }
 
             let mut session_blocks: Vec<serde_json::Value> = Vec::new();
             if !edits.token.is_empty() {
@@ -1065,6 +1266,56 @@ impl Host {
                     },
                 }),
             );
+        }
+        // Everything a surface shows was derived from the files above, so this is
+        // the moment the watcher's baseline is current: a change it reports after
+        // this point is one no surface has drawn yet.
+        self.watch_files(&app_dir, &global);
+    }
+
+    /// Point the watcher at the app dir, and make it agree with the settings.
+    ///
+    /// Called at the end of every publish: the first call starts the thread, and
+    /// every later one only retunes it and moves the baseline past the writes this
+    /// process just made — otherwise the worker would repaint itself in a loop.
+    fn watch_files(
+        &mut self,
+        app_dir: &Result<std::path::PathBuf, String>,
+        settings: &resolver::Settings,
+    ) {
+        let Ok(root) = app_dir else {
+            return;
+        };
+        let interval = std::time::Duration::from_secs(settings.activity_watch_interval.max(1));
+        match &mut self.watch {
+            Some(watch) => {
+                watch.enabled.store(
+                    settings.activity_watch,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                // Only the sleep length is retuned here; the thread reads it every
+                // tick, so there is nothing else to tell it.
+                watch.interval_ms.store(
+                    interval.as_millis().max(1) as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                if let Ok(mut last) = watch.state.lock() {
+                    *last = WatchState::scan(root);
+                }
+            }
+            None => {
+                let mut watch = Watch {
+                    state: std::sync::Arc::new(std::sync::Mutex::new(WatchState::scan(root))),
+                    enabled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                        settings.activity_watch,
+                    )),
+                    interval_ms: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(
+                        interval.as_millis().max(1) as u64,
+                    )),
+                };
+                watch.start(root, interval, self.wake.clone());
+                self.watch = Some(watch);
+            }
         }
     }
 }
@@ -1467,6 +1718,12 @@ pub fn status(env: &Env) -> Value {
         "message": format!("{} target(s) for session {session}", headers.len()),
         "session": session,
         "headers": headers,
+        // Where the binary a carrier tells an agent to run actually is: the same
+        // path the launch exports as `AOE_LLM_TAGS_BIN`, so a session whose
+        // carriers name a command can be checked against a file.
+        "binary": std::env::current_exe()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         "warnings": snap.warnings,
     })
 }

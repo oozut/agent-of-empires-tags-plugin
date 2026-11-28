@@ -121,6 +121,13 @@ impl Sandbox {
         fs::write(path, body).expect("config");
     }
 
+    /// Drop a variable the sandbox sets by default, for the tests about what the
+    /// CLI does when a carrier is *missing* — a live pi session, for instance,
+    /// has no `AOE_SESSION_ID`.
+    pub fn unset(&mut self, key: &str) {
+        self.env.remove(key);
+    }
+
     /// Replace the fake session this sandbox reports: the session row beats the
     /// environment, so a test that needs another harness says so here.
     pub fn session(&mut self, id: &str, tool: &str) {

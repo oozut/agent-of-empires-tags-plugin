@@ -274,6 +274,36 @@ impl FlagArgs {
     fn flags(&self, env: &Env) -> Flags {
         Flags::from_given(&self.given(), env)
     }
+
+    /// [`FlagArgs::flags`], plus "the session I am running in" when the caller did
+    /// not name one.
+    ///
+    /// The verbs whose subject *is* this session (`activity`, `tag`) are the ones
+    /// an agent runs from inside it, where "pass --session" is an instruction it
+    /// cannot follow: nobody ever told it the id. So the launch's own carriers
+    /// fill it in ([`resolver::launch`]). Two carriers that name different
+    /// sessions is a refusal, not a coin flip — writing another session's tag is
+    /// the one mistake this verb exists to avoid.
+    fn session_flags(&self, env: &Env) -> Result<Flags, String> {
+        let mut flags = self.flags(env);
+        if self.session.is_some() {
+            return Ok(flags);
+        }
+        let launch = resolver::launch(env)?;
+        if flags.session.is_empty() {
+            flags.session = launch.session;
+        }
+        if flags.tool.is_empty() {
+            flags.tool = launch.tool;
+        }
+        if flags.project.is_empty() {
+            flags.project = launch.project;
+        }
+        if flags.profile.is_empty() {
+            flags.profile = launch.profile;
+        }
+        Ok(flags)
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -410,8 +440,7 @@ fn hook(args: &HookArgs, env: &Env) -> i32 {
                 }
             }
         }
-        // Per-session harness config (`docs/harness-adapters.md`): the values are
-        // baked into a copy this session owns, and the harness is pointed at it.
+        // Per-session harness config (`docs/harness-adapters.md`): the values are        // baked into a copy this session owns, and the harness is pointed at it.
         // A failure here costs the file delivery, never the session. A sandboxed
         // launch gets no copy at all — the container cannot see the app dir — so
         // it warns about what its own config cannot carry instead
@@ -430,11 +459,36 @@ fn hook(args: &HookArgs, env: &Env) -> i32 {
                     ));
                 }
                 lines.extend(overlay.env_lines());
+                // A copy placed where the launcher will not look is worse than no
+                // copy: it reports `approved` and delivers nothing. Say so once, at
+                // the launch, instead of letting a person wonder why the row never
+                // moves (`plan/m7.md` break 3).
+                for name in overlay.installed() {
+                    if let Some(dir) = crate::harness_extension::agent_dir_override(&name, env) {
+                        warnings.push(format!(
+                            "{name} will not read this session's config copy: the `{name}` on PATH \
+                             sets {env_var}={dir} before it starts, so the copy is installed and \
+                             inert. The tag still travels; the activity tool and reminder do not.",
+                            env_var = crate::harness_extension::AGENT_DIR_ENV,
+                        ));
+                    }
+                }
             }
             Ok((setup::Delivery::Variables, overlay_warnings)) => {
                 warnings.extend(overlay_warnings);
             }
             Err(err) => warnings.push(err),
+        }
+        if substrate == setup::Substrate::Host {
+            // Where the CLI lives, for the carriers that tell an agent to run it:
+            // a session's config copy and its skill are written by *this* process,
+            // but the shell the agent gets knows nothing about that path, and a
+            // documented `activity <word>` nobody has on `PATH` is a broken
+            // instruction (`plan/m7.md` T02). A sandboxed launch cannot see the host
+            // path, so it is not exported there — the copy is not there either.
+            if let Ok(binary) = std::env::current_exe() {
+                lines.insert(0, format!("AOE_LLM_TAGS_BIN={}", binary.display()));
+            }
         }
         (lines, warnings)
     }));
@@ -470,7 +524,13 @@ fn activity_cmd(
     args: &FlagArgs,
     env: &Env,
 ) -> i32 {
-    let flags = args.flags(env);
+    let flags = match args.session_flags(env) {
+        Ok(flags) => flags,
+        Err(why) => {
+            warn(&why);
+            return EXIT_USAGE;
+        }
+    };
     let app_dir = match crate::settings::app_dir(env) {
         Ok(dir) => dir,
         Err(message) => {
@@ -482,7 +542,10 @@ fn activity_cmd(
     warn_all(&snap.warnings);
     let session = snap.facts.id.clone();
     if session.is_empty() {
-        warn("`activity` needs a session: pass --session <id> or run inside a session (AOE_SESSION_ID)");
+        warn(
+            "`activity` needs a session: pass --session <id>, or run inside an AoE session \
+              (AOE_LLM_TAGS / AOE_SESSION_ID name one)",
+        );
         return EXIT_USAGE;
     }
     // The family this session was launched with: editing a family applies to the
@@ -494,6 +557,9 @@ fn activity_cmd(
 
     let write = clear || (name.is_some() && !show);
     if !write {
+        // Where the value came from, as the row's tooltip says it: a value set two
+        // minutes ago and one inherited at launch look identical without this.
+        let note = crate::activity::note(&app_dir, &session, current.map(|a| a.key.as_str()));
         if json {
             println!(
                 "{}",
@@ -505,6 +571,7 @@ fn activity_cmd(
                     "tone": current.map(|activity| activity.tone.clone()),
                     "family": families.chosen.clone(),
                     "source": families.source,
+                    "note": note,
                     "vocabulary": families.legend(),
                 })
             );
@@ -518,6 +585,7 @@ fn activity_cmd(
             ),
             None => println!("  (this session has not said what it is doing)"),
         }
+        println!("  {note}");
         // The family is named, with where it came from: "activity test" means
         // something different in a family that has no `test`.
         println!(
@@ -559,12 +627,38 @@ fn activity_cmd(
         return EXIT_FAIL;
     }
 
+    // Remember when and by which surface it was written: the row's tooltip and
+    // the pane's note are the only places a stale value can be told from a fresh
+    // one, and the tag itself says neither.
+    let written = if clear {
+        None
+    } else {
+        families
+            .find(name.as_deref().unwrap_or_default())
+            .map(|activity| activity.key.clone())
+    };
+    if let Err(why) = crate::activity::record(
+        &app_dir,
+        &session,
+        written.as_deref(),
+        crate::activity::ORIGIN_CLI,
+    ) {
+        warn(&why);
+    }
+
     // Re-resolve so the value written to the live file is the one the resolver
     // produced, not a copy made here: the extension repeats what it reads, and
     // this is the only place that decides what a target carries.
     let after = resolver::snapshot(&flags, env, None);
     let (adapters, adapter_warnings) = crate::adapters::load(None);
     warn_all(&adapter_warnings);
+    let activity_block = crate::activity::live_block(
+        &app_dir,
+        &session,
+        &families,
+        &after.tags,
+        after.settings.activity_nudge,
+    );
     let refreshed = crate::harness_extension::refresh_live(
         &app_dir,
         &session,
@@ -572,6 +666,7 @@ fn activity_cmd(
         &after.settings.harness_extension,
         &after.resolved,
         crate::harness_extension::home().as_deref(),
+        Some(&activity_block),
     );
     let live = refreshed.is_some();
     if let Some(Err(why)) = &refreshed {
@@ -698,6 +793,25 @@ fn tag_cmd(
     if let Some(err) = failure {
         warn(&err);
         return EXIT_FAIL;
+    }
+
+    // `tag --set activity:test` is the same write as `activity test`, so the
+    // record that explains a badge's age is kept in step with it — otherwise the
+    // row would say "came from the launch" about a value written a minute ago.
+    if let Some(entry) = set.as_deref() {
+        if let Ok(tag) = resolver::Tag::parse(entry) {
+            if tag.key == crate::activity::KEY {
+                let value = tag.value.as_str().map(str::to_string);
+                let _ = crate::activity::record(
+                    &app_dir,
+                    &session,
+                    value.as_deref(),
+                    crate::activity::ORIGIN_CLI,
+                );
+            }
+        }
+    } else if unset.as_deref() == Some(crate::activity::KEY) {
+        let _ = crate::activity::record(&app_dir, &session, None, crate::activity::ORIGIN_CLI);
     }
 
     let (edits, warnings) = crate::session_tags::load(&app_dir, &session);
@@ -1105,10 +1219,26 @@ fn extension_status(
             &snap.facts.id,
             crate::harness_extension::home().as_deref(),
         ) {
-            Ok(plan) => (
-                crate::doctor::OK,
-                format!("approved ({})", &plan.sha256[..8]),
-            ),
+            Ok(plan) => {
+                // Installed is not the same as read: a launcher that points the
+                // harness at another config dir makes the copy inert, and saying
+                // `ok` about it is the one lie this row must not tell.
+                match crate::harness_extension::agent_dir_override(&plan.harness, env) {
+                    Some(dir) => (
+                        crate::doctor::BYPASSED,
+                        format!(
+                            "approved ({}) but not read: `{harness}` on PATH sets {env_var}={dir}",
+                            &plan.sha256[..8],
+                            harness = plan.harness,
+                            env_var = crate::harness_extension::AGENT_DIR_ENV,
+                        ),
+                    ),
+                    None => (
+                        crate::doctor::OK,
+                        format!("approved ({})", &plan.sha256[..8]),
+                    ),
+                }
+            }
             Err(refusal) => (
                 if refusal.worth_a_warning() {
                     crate::doctor::WARN

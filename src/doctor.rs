@@ -24,6 +24,9 @@ pub const OK: &str = "ok";
 pub const FAIL: &str = "fail";
 pub const WARN: &str = "warn";
 pub const SKIP: &str = "skip";
+/// Installed and approved, but the launcher points the harness somewhere else, so
+/// the copy is never read. Worse than `skip`: it looks like it works.
+pub const BYPASSED: &str = "installed-bypassed";
 
 const HOOK_CHECKS: [(&str, &str); 2] = [
     ("before_session", "host sessions will not send headers"),
@@ -714,11 +717,32 @@ fn check_harness_extensions(adapters: &[Adapter], snap: &Snapshot, app_dir: &Pat
                         format!("; in your own config: {}", paths.join(", "))
                     }
                 };
+                // A copy the launcher will not read is not `ok`: it is installed
+                // and inert, which is the one state a person cannot see for
+                // themselves (`plan/m7.md` T09).
+                let bypassed = crate::harness_extension::agent_dir_override(
+                    &plan.harness,
+                    &crate::env::Env::current(),
+                );
                 Check {
                     name,
-                    status: OK.to_string(),
+                    status: if bypassed.is_some() {
+                        crate::doctor::BYPASSED.to_string()
+                    } else {
+                        OK.to_string()
+                    },
                     detail: format!(
-                        "approved {} (bundle sha256 {}, disclosure v{}){}{}",
+                        "{}approved {} (bundle sha256 {}, disclosure v{}){}{}",
+                        match &bypassed {
+                            Some(dir) => format!(
+                                "installed, but the `{}` on PATH sets {}={dir} before it starts, so \
+                                 this copy is never read — the tags still travel, the activity \
+                                 tool and per-turn line do not; ",
+                                plan.harness,
+                                crate::harness_extension::AGENT_DIR_ENV,
+                            ),
+                            None => String::new(),
+                        },
                         receipts
                             .get(&plan.harness)
                             .map(|receipt| receipt.accepted_at.clone())

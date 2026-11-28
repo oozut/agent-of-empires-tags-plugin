@@ -1,0 +1,124 @@
+{
+  "harness": "pi",
+  "milestone": "M7 — the activity you can actually see",
+  "host": {
+    "aoe": "1.25.0",
+    "plugin": "dev.oozut.llm-tags 0.1.0",
+    "session": "c25683f74c334689",
+    "tool": "pi-proxy",
+    "profile": "main",
+    "project": "armenians"
+  },
+  "measured_at": "2026-11-28",
+  "breaks": [
+    {
+      "id": "no-bin",
+      "what": "the carriers' command line named a variable nothing exported",
+      "before": {
+        "carrier": "harness/skills/aoe-activity/SKILL.md: \"${AOE_LLM_TAGS_BIN:-aoe-llm-tags}\" activity <word>",
+        "grep": "grep -rn AOE_LLM_TAGS_BIN src -> one test asserting the skill mentions it",
+        "effect": "the binary lives at <plugin>/bin/aoe-llm-tags and is not on PATH: the instruction is `command not found`"
+      },
+      "after": {
+        "hook_line": "AOE_LLM_TAGS_BIN=/var/lib/aoe/.config/agent-of-empires/plugins/dev.oozut.llm-tags/bin/aoe-llm-tags",
+        "where": "src/cli.rs::hook, first line, host substrate only",
+        "asserted_by": "tests/cli.rs::the_hook_names_its_own_binary (absolute, exists)"
+      }
+    },
+    {
+      "id": "no-session",
+      "what": "the verb could not tell which session it was in",
+      "before": {
+        "env_in_a_live_session": ["AOE_LLM_TAGS", "AOE_LLM_TAGS_LIVE", "AOE_SESSION_SOURCE"],
+        "env_absent": ["AOE_SESSION_ID"],
+        "stderr": "aoe-llm-tags: `activity` needs a session: pass --session <id> or run inside a session (AOE_SESSION_ID)",
+        "exit_code": 2
+      },
+      "after": {
+        "command": "target/debug/aoe-llm-tags activity --show   # no flags, inside the session",
+        "stdout": [
+          "session c25683f74c334689",
+          "  activity explore (exploring, icon compass)",
+          "  explore came from the launch; nothing here has changed it",
+          "  family default (built-in)",
+          "  explore, plan, code, test, debug, review, docs, ops, idle"
+        ],
+        "exit_code": 0,
+        "refusal": "two carriers naming two sessions -> EXIT_USAGE, names both (tests/cli.rs::two_carriers_naming_different_sessions_are_refused)"
+      }
+    },
+    {
+      "id": "inert-copy",
+      "what": "the copy was installed, approved, reported ok, and never read",
+      "before": {
+        "written": [
+          "sessions/c25683f74c334689/pi/APPEND_SYSTEM.md",
+          "sessions/c25683f74c334689/pi/skills/aoe-activity/SKILL.md",
+          "sessions/c25683f74c334689/pi/extensions/aoe-llm-tags.ts"
+        ],
+        "extension_status": "pi ok yes approved (2ee4b401)",
+        "actual_pi_agent_dir": "/var/lib/aoe/.config/onecli/pi_cli/pi-agent (a launcher wrapper's own)",
+        "effect": "neither the reminder nor the skill was loaded, and nothing said so"
+      },
+      "after": {
+        "detection": "the launch reads the `pi` on PATH (a shell script), finds PI_CODING_AGENT_DIR=<dir>, compares it with the copy it wrote",
+        "launch_stderr": "<harness> will not read this session's config copy: the `pi` on PATH sets PI_CODING_AGENT_DIR=<dir> before it starts, so the copy is installed and inert. The tag still travels; the activity tool and reminder do not.",
+        "states": [
+          "extension status: installed-bypassed  approved (<sha8>) but not read: `pi` on PATH sets PI_CODING_AGENT_DIR=<dir>",
+          "doctor: extension pi  installed-bypassed  <the same sentence>"
+        ],
+        "asserted_by": [
+          "tests/extension.rs::a_launch_says_when_the_copy_will_not_be_read",
+          "tests/extension.rs::status_and_doctor_call_a_bypassed_copy_installed_bypassed",
+          "tests/extension.rs::a_launch_that_will_read_the_copy_says_nothing_about_bypassing"
+        ]
+      }
+    },
+    {
+      "id": "row-lags",
+      "what": "the sidebar row only repainted on a host event",
+      "before": {
+        "write": "overrides.toml written by hand at 22:58:47",
+        "live_json": "byte-identical for the next four minutes",
+        "badge": "unchanged; `aoe session show` kept saying Running",
+        "why": "the worker pushes ui.state.set on session.status.changed, session.lifecycle.changed or a pane click — a shell write is none of those"
+      },
+      "after": {
+        "mechanism": "src/worker.rs::Watch polls mtimes+lengths of tags.toml, config.toml, profiles/*/config.toml and each session's overrides.toml, live.json, activity.toml, activity-state.json; a change re-renders that session and ui.state.sets its row",
+        "interval": "activity_watch_interval, default 1 s",
+        "off": "activity_watch = false -> no thread, no extra reads (pre-M7 behaviour)",
+        "asserted_by": [
+          "tests/worker.rs::a_tag_written_mid_session_reaches_the_row_without_an_event",
+          "tests/worker.rs::a_watch_can_be_turned_off",
+          "tests/worker.rs::a_click_on_the_pane_dates_the_value"
+        ],
+        "why_not_a_shell_probe": "the same measurement without a live UI, a container or a sleep: the test writes the files behind the worker's back and waits for the push"
+      }
+    }
+  ],
+  "extension_probe": {
+    "tool": "node tools/check-pi-extension.mjs",
+    "checks": 14,
+    "passed": 14,
+    "covers": [
+      "headers come from the live file",
+      "a revoked bundle sends nothing",
+      "a half-written file loses the tag, not the request",
+      "the run prompt names the value, the family and the words",
+      "no activity set is a sentence, not a blank",
+      "a changed value is said once",
+      "the stale nudge fires once per window and never writes",
+      "activity_nudge = 0 never fires",
+      "the tool writes through $AOE_LLM_TAGS_BIN",
+      "clear is the CLI's clear",
+      "show changes nothing",
+      "a refused word surfaces isError and 'not changed (exit 2)'",
+      "a missing binary says where to look",
+      "the tool is registered with a snippet and a guideline"
+    ]
+  },
+  "not_claimed": [
+    "the live sidebar repaint was not read back through plugins.uiState on this run; it is asserted at the worker boundary (the push the host receives), not at the renderer",
+    "a sandboxed launch gets none of this: the copy lives in the app dir, which a container cannot open (docs/carrier-matrix.md)"
+  ]
+}

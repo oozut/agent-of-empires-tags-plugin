@@ -52,6 +52,18 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
 pub const SESSION_TAGGING_MODES: [&str; 3] = ["none", "short_id", "full_id"];
 pub const DEFAULT_ACTIVITY_BADGE: &str = "both";
 pub const ACTIVITY_BADGE_MODES: [&str; 4] = ["off", "icon", "text", "both"];
+/// The worker watches this plugin's own files by default: the row is meant to
+/// follow the session, and a watcher that is off until asked is a watcher nobody
+/// turns on.
+pub const DEFAULT_ACTIVITY_WATCH: bool = true;
+/// One second, in whole seconds. The row is a live value, so the floor is a
+/// second rather than a minute; the ceiling keeps a slow machine from doing this
+/// thousands of times a second.
+pub const DEFAULT_WATCH_INTERVAL: u64 = 1;
+pub const WATCH_INTERVAL_RANGE: (u64, u64) = (1, 60);
+/// Turns between nudges, for a harness that can speak up mid-run. `0` is off.
+pub const DEFAULT_ACTIVITY_NUDGE: u32 = 8;
+pub const ACTIVITY_NUDGE_MAX: u32 = 100;
 pub const MATCH_KINDS_M0: [&str; 2] = ["project", "manual"];
 pub const MATCH_KINDS_M1: [&str; 3] = ["group", "tool", "title_regex"];
 
@@ -66,6 +78,98 @@ pub const ENV_FALLBACKS: [(&str, &str); 6] = [
     ("group", "AOE_GROUP_PATH"),
     ("title", "AOE_SESSION_TITLE"),
 ];
+
+/// The session a process is running in, as the launch left it behind.
+///
+/// Two carriers name it, because a harness wrapper may keep one and drop the
+/// other: the plugin's own payload (`AOE_LLM_TAGS`, the JSON a provider config
+/// already references, so it survives a wrapper that scrubs the environment) and
+/// the host's plain variables (`AOE_SESSION_ID` and friends). Both are read, and
+/// when they name different sessions this is `Err` rather than a guess: a verb
+/// that picked one would write a tag into somebody else's session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    pub session: String,
+    /// Which carrier named [`Launch::session`]: `AOE_LLM_TAGS` or `AOE_SESSION_ID`.
+    /// Printed by the verbs so a surprising write can be explained.
+    pub source: &'static str,
+    pub tool: String,
+    pub project: String,
+    pub profile: String,
+}
+
+impl Launch {
+    pub fn is_empty(&self) -> bool {
+        self.session.is_empty()
+    }
+}
+
+/// Read [`Launch`] out of the environment.
+///
+/// `Ok` with an empty session means "nothing here says which session this is",
+/// which the caller reports its own way; `Err` means the environment contradicts
+/// itself and no write should happen at all.
+pub fn launch(env: &Env) -> Result<Launch, String> {
+    let payload = env
+        .get("AOE_LLM_TAGS")
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    let field = |key: &str| -> String {
+        payload
+            .as_ref()
+            .and_then(|value| value.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let named = [
+        ("AOE_LLM_TAGS", field("session_id")),
+        (
+            "AOE_SESSION_ID",
+            env.get("AOE_SESSION_ID")
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        ),
+    ];
+    let mut chosen: Option<(&'static str, String)> = None;
+    for (carrier, value) in named {
+        if value.is_empty() {
+            continue;
+        }
+        match &chosen {
+            None => chosen = Some((carrier, value)),
+            Some((_, existing)) if *existing == value => {}
+            Some((first, existing)) => {
+                return Err(format!(
+                    "this process names two different sessions ({first} is {existing}, {carrier} is \
+                     {value}); pass --session <id> to say which one it is"
+                ));
+            }
+        }
+    }
+    let (source, session) = match chosen {
+        Some((carrier, value)) => (carrier, value),
+        None => ("", String::new()),
+    };
+    // The rest of the identity has no second opinion worth refusing over: the
+    // payload was rendered by the same hook that exported the variables, so the
+    // first non-empty one is the launch's own.
+    let pick = |payload_key: &str, variable: &str| -> String {
+        let value = field(payload_key);
+        if !value.is_empty() {
+            return value;
+        }
+        env.get(variable).unwrap_or_default().trim().to_string()
+    };
+    Ok(Launch {
+        session,
+        source,
+        tool: pick("tool", "AOE_TOOL"),
+        project: pick("project_path", "AOE_PROJECT_PATH"),
+        profile: pick("profile", "AOE_PROFILE"),
+    })
+}
 
 /// A `aoe` call that could not be made, failed, or printed something else.
 #[derive(Debug, thiserror::Error)]
@@ -318,6 +422,18 @@ pub struct Settings {
     /// (`activity_badge`): `off`, `icon`, `text` or `both`. A display choice
     /// only — it never changes what a session sends.
     pub activity_badge: String,
+    /// Whether the worker watches the files this plugin owns and repaints a
+    /// session's row when one of them changes (`activity_watch`). No host event
+    /// says "that session's override was edited", so this is what makes a tag
+    /// written by `aoe-llm-tags activity` visible without a relaunch. A refresh
+    /// choice only: nothing about what a session sends.
+    pub activity_watch: bool,
+    /// How often that watch looks, in whole seconds.
+    pub activity_watch_interval: u64,
+    /// Turns a harness may go by without the agent mentioning the activity before
+    /// its extension says so once (`activity_nudge`). `0` turns the nudge off;
+    /// the nudge is a sentence, never a write.
+    pub activity_nudge: u32,
     pub warnings: Vec<String>,
 }
 
@@ -338,6 +454,9 @@ impl Default for Settings {
             activity_file: crate::activity::DEFAULT_FILE.to_string(),
             activity_repo: None,
             activity_badge: DEFAULT_ACTIVITY_BADGE.to_string(),
+            activity_watch: DEFAULT_ACTIVITY_WATCH,
+            activity_watch_interval: DEFAULT_WATCH_INTERVAL,
+            activity_nudge: DEFAULT_ACTIVITY_NUDGE,
             warnings: Vec::new(),
         }
     }
@@ -383,6 +502,8 @@ impl Settings {
         }
 
         let feature_tag = parse_feature_tag(table.get("feature_tag"), &mut warns);
+        let (watch, watch_interval) = parse_watch(table, &mut warns);
+        let activity_nudge = parse_nudge(table.get("activity_nudge"), &mut warns);
 
         Self {
             tags,
@@ -403,6 +524,9 @@ impl Settings {
             activity_file: parse_activity_file(table.get("activity_file"), &mut warns),
             activity_repo: None,
             activity_badge: badge,
+            activity_watch: watch,
+            activity_watch_interval: watch_interval,
+            activity_nudge,
             warnings: warns,
         }
     }
@@ -2800,6 +2924,80 @@ fn parse_activity_file(value: Option<&toml::Value>, warnings: &mut Vec<String>) 
     path.to_string()
 }
 
+/// `activity_watch` + `activity_watch_interval`: whether the worker repaints a
+/// session's row when a file it reads changes, and how often it looks. A value
+/// outside the range is clamped with a warning rather than refused: a display
+/// refresh is not worth failing a launch over.
+fn parse_watch(table: &toml::Table, warnings: &mut Vec<String>) -> (bool, u64) {
+    let watch = match table.get("activity_watch") {
+        None => DEFAULT_ACTIVITY_WATCH,
+        Some(value) => match value.as_bool() {
+            Some(flag) => flag,
+            // The settings UI writes its switch as TOML already, but a
+            // hand-edited file says `"true"` often enough to accept it.
+            None => match value.as_str().map(str::trim) {
+                Some(text) if text.eq_ignore_ascii_case("true") => true,
+                Some(text) if text.eq_ignore_ascii_case("false") => false,
+                _ => {
+                    warnings.push(format!(
+                        "settings: activity_watch={} is not true or false; using {DEFAULT_ACTIVITY_WATCH}",
+                        render_toml_scalar(value)
+                    ));
+                    DEFAULT_ACTIVITY_WATCH
+                }
+            },
+        },
+    };
+    let (low, high) = WATCH_INTERVAL_RANGE;
+    let interval = match table.get("activity_watch_interval") {
+        None => DEFAULT_WATCH_INTERVAL,
+        Some(value) => match value.as_integer() {
+            Some(seconds) => {
+                let clamped = seconds.clamp(low as i64, high as i64) as u64;
+                if clamped as i64 != seconds {
+                    warnings.push(format!(
+                        "settings: activity_watch_interval={seconds} is outside {low}-{high} seconds; \
+                         using {clamped}"
+                    ));
+                }
+                clamped
+            }
+            None => {
+                warnings.push(format!(
+                    "settings: activity_watch_interval={} is not a number of seconds; using \
+                     {DEFAULT_WATCH_INTERVAL}",
+                    render_toml_scalar(value)
+                ));
+                DEFAULT_WATCH_INTERVAL
+            }
+        },
+    };
+    (watch, interval)
+}
+
+/// `activity_nudge`: how many turns a harness may go by without the agent naming
+/// the activity before its extension says so once. `0` is off, and the ceiling is
+/// there because a value that large is a typo, not a policy.
+fn parse_nudge(value: Option<&toml::Value>, warnings: &mut Vec<String>) -> u32 {
+    let Some(value) = value else {
+        return DEFAULT_ACTIVITY_NUDGE;
+    };
+    let Some(turns) = value.as_integer() else {
+        warnings.push(format!(
+            "settings: activity_nudge={} is not a number of turns; using {DEFAULT_ACTIVITY_NUDGE}",
+            render_toml_scalar(value)
+        ));
+        return DEFAULT_ACTIVITY_NUDGE;
+    };
+    let clamped = turns.clamp(0, ACTIVITY_NUDGE_MAX as i64) as u32;
+    if clamped as i64 != turns {
+        warnings.push(format!(
+            "settings: activity_nudge={turns} is outside 0-{ACTIVITY_NUDGE_MAX}; using {clamped}"
+        ));
+    }
+    clamped
+}
+
 fn parse_static_tags(value: Option<&toml::Value>, warnings: &mut Vec<String>) -> Vec<String> {
     let Some(value) = value else {
         return Vec::new();
@@ -3061,6 +3259,9 @@ mod tests {
             activity_file: crate::activity::DEFAULT_FILE.to_string(),
             activity_repo: None,
             activity_badge: DEFAULT_ACTIVITY_BADGE.to_string(),
+            activity_watch: DEFAULT_ACTIVITY_WATCH,
+            activity_watch_interval: DEFAULT_WATCH_INTERVAL,
+            activity_nudge: DEFAULT_ACTIVITY_NUDGE,
             warnings: Vec::new(),
         }
     }
@@ -3490,6 +3691,9 @@ mod tests {
             activity_file: crate::activity::DEFAULT_FILE.to_string(),
             activity_repo: None,
             activity_badge: DEFAULT_ACTIVITY_BADGE.to_string(),
+            activity_watch: DEFAULT_ACTIVITY_WATCH,
+            activity_watch_interval: DEFAULT_WATCH_INTERVAL,
+            activity_nudge: DEFAULT_ACTIVITY_NUDGE,
             warnings: Vec::new(),
         }
     }

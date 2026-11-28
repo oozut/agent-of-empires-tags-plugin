@@ -58,9 +58,17 @@ pub struct Overlay {
     pub env: Vec<(String, String)>,
     /// Targets that could not be placed, with the reason.
     pub skipped: Vec<(String, String)>,
+    /// The harnesses whose extension copy this overlay actually placed. The hook
+    /// asks each of them whether the launcher will read it (`plan/m7.md` T09).
+    pub installed: Vec<String>,
 }
 
 impl Overlay {
+    /// The harnesses whose copy reached the disk.
+    pub fn installed(&self) -> Vec<String> {
+        self.installed.clone()
+    }
+
     /// The `NAME=value` lines the hook prints for this harness.
     pub fn env_lines(&self) -> Vec<String> {
         self.env
@@ -147,6 +155,7 @@ pub fn materialise(adapter: &Adapter, snap: &Snapshot, env: &Env) -> Result<Over
             file: None,
             env,
             skipped,
+            installed: Vec::new(),
         });
     }
     if !matches!(
@@ -212,6 +221,7 @@ pub fn materialise(adapter: &Adapter, snap: &Snapshot, env: &Env) -> Result<Over
             file: None,
             env: Vec::new(),
             skipped: Vec::new(),
+            installed: Vec::new(),
         });
     }
 
@@ -241,6 +251,7 @@ pub fn materialise(adapter: &Adapter, snap: &Snapshot, env: &Env) -> Result<Over
             file: None,
             env: Vec::new(),
             skipped,
+            installed: Vec::new(),
         });
     }
 
@@ -302,20 +313,33 @@ pub fn materialise(adapter: &Adapter, snap: &Snapshot, env: &Env) -> Result<Over
         },
     )];
 
+    let mut installed = Vec::new();
     match &extension {
         Ok(plan) => match place_extension(adapter, plan, &dir, source_dir.as_deref()) {
             Ok(()) => {
+                installed.push(adapter.agent.clone());
                 // The live file is what the extension re-reads per request; the
                 // values are the ones this launch already resolved, so the
                 // extension can never mint a tag of its own. A bundle with no
                 // hook (a skill only) has nothing to re-read, so it has no file
                 // to write either.
                 if let Some(hook) = &plan.hook {
+                    // The extension also needs the words and the current value:
+                    // it names them to the agent every turn and offers them as a
+                    // tool, and the live file is the only channel it has.
+                    let activity = crate::activity::live_block(
+                        &app_dir,
+                        &snap.facts.id,
+                        &snap.families,
+                        &snap.tags,
+                        snap.settings.activity_nudge,
+                    );
                     match crate::harness_extension::write_live(
                         &app_dir,
                         &snap.facts.id,
                         &snap.resolved,
                         true,
+                        Some(&activity),
                     ) {
                         Ok(live) => {
                             env.push((plan.env_var.clone(), live.to_string_lossy().into_owned()))
@@ -340,6 +364,7 @@ pub fn materialise(adapter: &Adapter, snap: &Snapshot, env: &Env) -> Result<Over
         file: Some(generated),
         env,
         skipped,
+        installed,
     })
 }
 

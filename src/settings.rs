@@ -23,7 +23,7 @@ pub const PLUGIN_ID: &str = "dev.oozut.llm-tags";
 /// launched it, so it reads the release dir, which is what deployments run.
 pub const APP_DIR_NAME: &str = "agent-of-empires";
 
-const GLOBAL_CONFIG: &str = "config.toml";
+pub const GLOBAL_CONFIG: &str = "config.toml";
 
 /// Why there is no app dir: both answers the environment can give are missing.
 pub const NO_APP_DIR: &str = "neither XDG_CONFIG_HOME nor HOME names an absolute path, so \

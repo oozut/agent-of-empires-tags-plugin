@@ -20,7 +20,10 @@ fn hook_prints_one_name_value_line() {
     run.assert_ok();
     // NAME is the environment variable: aoe parses hook stdout as KEY=VALUE.
     let default_value = sandbox.default_payload();
-    assert_eq!(run.lines(), vec![format!("AOE_LLM_TAGS={default_value}")]);
+    assert_eq!(
+        tag_lines(&run),
+        vec![format!("AOE_LLM_TAGS={default_value}")]
+    );
     assert_eq!(run.stderr, "");
 }
 
@@ -47,7 +50,7 @@ fn a_sandboxed_launch_exports_the_variables_and_writes_no_copy() {
     let run = sandbox.run(&["hook", "--substrate", "sandbox"]);
     run.assert_ok();
     assert_eq!(
-        run.lines(),
+        tag_lines(&run),
         vec![format!("AOE_LLM_TAGS={}", sandbox.default_payload())],
         "{}",
         run.stdout
@@ -78,7 +81,7 @@ fn a_sandboxed_launch_names_what_its_own_config_cannot_carry() {
         run.stderr
     );
     assert_eq!(
-        run.lines().len(),
+        tag_lines(&run).len(),
         1,
         "the variables still travel: {}",
         run.stdout
@@ -112,7 +115,7 @@ fn a_sandboxed_launch_says_the_extension_does_not_reach_it() {
         run.stderr
     );
     assert_eq!(
-        run.lines(),
+        tag_lines(&run),
         vec![format!("AOE_LLM_TAGS={}", sandbox.default_payload())],
         "the tag still travels through the launch environment: {}",
         run.stdout
@@ -131,7 +134,7 @@ fn a_launch_on_the_host_is_told_nothing_about_the_sandbox() {
     run.assert_ok();
     assert_eq!(run.stderr, "");
     assert!(
-        run.lines()
+        tag_lines(&run)
             .iter()
             .any(|line| line.starts_with("AOE_LLM_TAGS_LIVE=")),
         "a host launch exports the live file: {}",
@@ -179,7 +182,7 @@ fn the_session_row_beats_the_environment() {
     let run = sandbox.run_with(&["hook"], &[("AOE_PROJECT_PATH", "/from/the/environment")]);
     run.assert_ok();
     assert_eq!(
-        run.lines(),
+        tag_lines(&run),
         vec![format!("P={}", sandbox.project().display())]
     );
 }
@@ -191,7 +194,7 @@ fn a_broken_aoe_is_a_warning_and_exit_zero() {
     run.assert_ok();
     assert!(run.stderr.contains("falling back"), "{}", run.stderr);
     assert_eq!(
-        run.lines(),
+        tag_lines(&run),
         vec![format!("AOE_LLM_TAGS={}", common::DEFAULT_PAYLOAD_NO_AOE)]
     );
 }
@@ -215,7 +218,10 @@ fn malformed_settings_do_not_abort_the_session() {
     assert!(run.stderr.contains("malformed TOML"), "{}", run.stderr);
     // The built-in default header still renders, so a broken file degrades instead of failing.
     let default_value = sandbox.default_payload();
-    assert_eq!(run.lines(), vec![format!("AOE_LLM_TAGS={default_value}")]);
+    assert_eq!(
+        tag_lines(&run),
+        vec![format!("AOE_LLM_TAGS={default_value}")]
+    );
 }
 
 #[test]
@@ -225,7 +231,7 @@ fn two_enabled_headers_are_two_lines() {
     let run = hook(&sandbox);
     run.assert_ok();
     assert_eq!(
-        run.lines(),
+        tag_lines(&run),
         vec![
             "AOE_LLM_TAGS=a".to_string(),
             "AOE_HDR_X_AOE_SESSION=cf11af87da7e4bf0".to_string(),
@@ -242,7 +248,9 @@ fn a_disabled_header_prints_nothing() {
     ));
     let run = hook(&sandbox);
     run.assert_ok();
-    assert_eq!(run.stdout, "");
+    // Nothing for the tags — but the hook still says where its own binary is,
+    // because the carriers it installs tell an agent to run it.
+    assert_eq!(tag_lines(&run).len(), 0, "{}", run.stdout);
 }
 
 #[test]
@@ -251,7 +259,7 @@ fn value_prints_the_bare_value() {
     let run = sandbox.run(&["value"]);
     run.assert_ok();
     let default_value = sandbox.default_payload();
-    assert_eq!(run.lines(), vec![default_value]);
+    assert_eq!(tag_lines(&run), vec![default_value]);
 }
 
 #[test]
@@ -269,16 +277,32 @@ fn value_is_case_insensitive_about_the_name() {
     let run = sandbox.run(&["value", "x-aoe-tags"]);
     run.assert_ok();
     let default_value = sandbox.default_payload();
-    assert_eq!(run.lines(), vec![default_value]);
+    assert_eq!(tag_lines(&run), vec![default_value]);
 }
 
 // --- setup ------------------------------------------------------------------
+
+/// The hook's variable lines, without `AOE_LLM_TAGS_BIN`.
+///
+/// That one line names the binary that just ran, so it differs per test target
+/// and per machine while these tests are about the tags; the filter is a no-op
+/// for every other subcommand. Its presence is asserted once, in
+/// `the_hook_names_its_own_binary`.
+fn tag_lines(run: &common::Run) -> Vec<&str> {
+    run.lines()
+        .into_iter()
+        .filter(|line| !line.starts_with("AOE_LLM_TAGS_BIN="))
+        .collect()
+}
 
 fn setup_lines(sandbox: &Sandbox) -> Vec<String> {
     let run = sandbox.run(&["setup", "--print"]);
     run.assert_ok();
     assert_eq!(run.stderr, "");
-    run.lines().iter().map(|line| line.to_string()).collect()
+    tag_lines(&run)
+        .iter()
+        .map(|line| line.to_string())
+        .collect()
 }
 
 /// The value half of a printed mapping line, unescaped as the file needs it.
@@ -692,7 +716,7 @@ fn static_tags_come_first_and_rules_add_to_them() {
     let run = sandbox.run(&["hook"]);
     run.assert_ok();
     assert_eq!(
-        run.lines(),
+        tag_lines(&run),
         vec!["AOE_HDR_X_AOE_TAGS=team:core,env:prod,feature:build"]
     );
 }
@@ -721,7 +745,7 @@ fn a_project_level_edit_lands_in_the_plugin_file_and_reaches_the_hook() {
 
     let run = sandbox.run(&["hook"]);
     run.assert_ok();
-    assert_eq!(run.lines(), vec!["AOE_HDR_X_AOE_TAGS=team:core,cost:1"]);
+    assert_eq!(tag_lines(&run), vec!["AOE_HDR_X_AOE_TAGS=team:core,cost:1"]);
 
     // A hide at the project level is a hide, not a deletion: `--restore` brings
     // the settings' value back.
@@ -737,7 +761,7 @@ fn a_project_level_edit_lands_in_the_plugin_file_and_reaches_the_hook() {
     run.assert_ok();
     let run = sandbox.run(&["hook"]);
     run.assert_ok();
-    assert_eq!(run.lines(), vec!["AOE_HDR_X_AOE_TAGS=team:core"]);
+    assert_eq!(tag_lines(&run), vec!["AOE_HDR_X_AOE_TAGS=team:core"]);
     let run = sandbox.run(&[
         "tag",
         "--level",
@@ -750,7 +774,7 @@ fn a_project_level_edit_lands_in_the_plugin_file_and_reaches_the_hook() {
     run.assert_ok();
     let run = sandbox.run(&["hook"]);
     run.assert_ok();
-    assert_eq!(run.lines(), vec!["AOE_HDR_X_AOE_TAGS=team:core,cost:1"]);
+    assert_eq!(tag_lines(&run), vec!["AOE_HDR_X_AOE_TAGS=team:core,cost:1"]);
 
     // The entries live in the plugin's own file, and `--show` reports them.
     let file = sandbox.path("config/agent-of-empires/tags.toml");
@@ -784,7 +808,7 @@ fn a_query_target_carries_the_tag_set_as_a_parameter() {
     let run = sandbox.run(&["hook"]);
     run.assert_ok();
     // A query target still mints one variable, under a query-specific prefix.
-    assert_eq!(run.lines(), vec!["AOE_QRY_TAGS=team:core"]);
+    assert_eq!(tag_lines(&run), vec!["AOE_QRY_TAGS=team:core"]);
 }
 
 #[test]
@@ -862,7 +886,7 @@ fn the_m0_headers_key_is_still_read_as_header_targets() {
     ));
     let run = sandbox.run(&["hook"]);
     run.assert_ok();
-    assert_eq!(run.lines(), vec!["AOE_LLM_TAGS=a"]);
+    assert_eq!(tag_lines(&run), vec!["AOE_LLM_TAGS=a"]);
 }
 
 #[test]
@@ -888,9 +912,9 @@ fn a_tags_file_in_the_project_adds_every_pair() {
         ],
     );
     run.assert_ok();
-    assert_eq!(run.lines().len(), 1, "{}", run.stderr);
+    assert_eq!(tag_lines(&run).len(), 1, "{}", run.stderr);
     let payload: serde_json::Value =
-        serde_json::from_str(run.lines()[0].split_once('=').unwrap().1).unwrap();
+        serde_json::from_str(tag_lines(&run)[0].split_once('=').unwrap().1).unwrap();
     assert_eq!(payload["team"], "core");
     assert_eq!(payload["cost"], 1.5);
     assert_eq!(payload["ported"], true);
@@ -912,7 +936,7 @@ fn a_missing_tags_file_is_a_warning_and_the_session_still_starts() {
     );
     run.assert_ok();
     assert!(run.stderr.contains("does not exist"), "{}", run.stderr);
-    assert_eq!(run.lines().len(), 1);
+    assert_eq!(tag_lines(&run).len(), 1);
 }
 
 #[test]
@@ -925,7 +949,7 @@ fn a_feature_tag_is_a_key_value_entry_at_every_level() {
     let run = hook(&sandbox);
     run.assert_ok();
     assert!(
-        run.lines()[0].contains(r#""feature":"billing""#),
+        tag_lines(&run)[0].contains(r#""feature":"billing""#),
         "{}",
         run.stdout
     );
@@ -938,7 +962,7 @@ fn a_feature_tag_is_a_key_value_entry_at_every_level() {
     let run = hook(&sandbox);
     run.assert_ok();
     assert!(
-        run.lines()[0].contains(r#""feature":"checkout""#),
+        tag_lines(&run)[0].contains(r#""feature":"checkout""#),
         "{}",
         run.stdout
     );
@@ -953,7 +977,7 @@ fn a_feature_tag_is_a_key_value_entry_at_every_level() {
     let run = hook(&sandbox);
     run.assert_ok();
     assert!(
-        run.lines()[0].contains(r#""feature":"reconcile""#),
+        tag_lines(&run)[0].contains(r#""feature":"reconcile""#),
         "{}",
         run.stdout
     );
@@ -965,7 +989,7 @@ fn a_feature_tag_is_a_key_value_entry_at_every_level() {
     );
     let run = hook(&sandbox);
     run.assert_ok();
-    let payload = &run.lines()[0];
+    let payload = &tag_lines(&run)[0];
     assert!(payload.contains(r#""epic":"checkout""#), "{payload}");
     assert!(!payload.contains(r#""feature":"#), "{payload}");
 }
@@ -1002,9 +1026,9 @@ fn a_launch_without_a_home_still_sends_its_header() {
     // failed launch: the hook's job is to export a value either way.
     let run = sandbox.run_with(&["hook"], &[("HOME", ""), ("XDG_CONFIG_HOME", "")]);
     run.assert_ok();
-    assert_eq!(run.lines().len(), 1, "{}", run.stdout);
+    assert_eq!(tag_lines(&run).len(), 1, "{}", run.stdout);
     assert!(
-        run.lines()[0].starts_with("AOE_LLM_TAGS="),
+        tag_lines(&run)[0].starts_with("AOE_LLM_TAGS="),
         "{}",
         run.stdout
     );
@@ -1035,12 +1059,12 @@ fn activity_sets_the_reserved_tag_and_the_next_hook_carries_it() {
     // The template renders the tag set, so the pair appears as a token and the
     // session's other tags are still there.
     assert!(
-        launched.lines()[0].contains("activity:test"),
+        tag_lines(&launched)[0].contains("activity:test"),
         "{}",
         launched.stdout
     );
     assert!(
-        launched.lines()[0].contains("team:core"),
+        tag_lines(&launched)[0].contains("team:core"),
         "the other tags survive: {}",
         launched.stdout
     );
@@ -1272,7 +1296,7 @@ fn a_malformed_family_file_is_a_warning_and_the_session_still_starts() {
     run.assert_ok();
     assert!(run.stderr.contains("is not valid TOML"), "{}", run.stderr);
     assert_eq!(
-        run.lines().len(),
+        tag_lines(&run).len(),
         1,
         "the tag still travels: {}",
         run.stdout
@@ -1311,7 +1335,77 @@ fn an_unknown_activity_is_a_usage_error_that_names_the_vocabulary() {
     // Nothing was written: a typo must not become a new activity.
     let hook = hook(&sandbox);
     hook.assert_ok();
-    assert!(!hook.lines()[0].contains("activity"), "{}", hook.stdout);
+    assert!(!tag_lines(&hook)[0].contains("activity"), "{}", hook.stdout);
+}
+
+/// A live pi session exports `AOE_LLM_TAGS` and *not* `AOE_SESSION_ID`, so a verb
+/// that read only the latter answered an agent inside a session with "pass
+/// `--session <id>`" — an instruction it had no way to follow. The launch carrier
+/// names the same session; reading it is the fix.
+#[test]
+fn a_session_names_itself_from_the_launch_carrier() {
+    let mut sandbox = Sandbox::new();
+    sandbox.unset("AOE_SESSION_ID");
+    sandbox.unset("AOE_TOOL");
+    let payload = sandbox.default_payload();
+    let run = sandbox.run_with(&["activity", "code"], &[("AOE_LLM_TAGS", &payload)]);
+    run.assert_ok();
+    assert_eq!(run.stderr, "");
+    // The write landed in the session the launch named, not in a guess.
+    let file = sandbox.path(&format!(
+        "config/agent-of-empires/sessions/{SESSION_ID}/overrides.toml"
+    ));
+    let written = std::fs::read_to_string(&file).expect("overrides");
+    assert!(written.contains("activity:code"), "{written}");
+}
+
+/// Two carriers naming two sessions is a refusal, not a coin flip: the wrong
+/// choice puts a word about one session into another one's row, and the file it
+/// would write is the one a person will read as fact.
+#[test]
+fn two_carriers_naming_different_sessions_are_refused() {
+    let sandbox = Sandbox::new();
+    // The sandbox's `AOE_SESSION_ID` says `cf11…`; the payload says something else.
+    let payload = sandbox
+        .default_payload()
+        .replace(SESSION_ID, "ffffffffffffffff");
+    let run = sandbox.run_with(&["activity", "code"], &[("AOE_LLM_TAGS", &payload)]);
+    run.assert_code(llm_tags::cli::EXIT_USAGE);
+    assert!(
+        run.stderr.contains("two different sessions"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        !sandbox
+            .path(&format!(
+                "config/agent-of-empires/sessions/{SESSION_ID}/overrides.toml"
+            ))
+            .exists(),
+        "a refusal writes nothing"
+    );
+}
+
+/// The carriers tell an agent to run `aoe-llm-tags`, and nothing put that on the
+/// agent's `PATH`: the paragraph failed with `command not found`. The hook now
+/// exports the path of the binary that ran, which is the one that installed the
+/// carriers, so the command in the text always means a real file.
+#[test]
+fn the_hook_names_its_own_binary() {
+    let sandbox = Sandbox::new();
+    let run = hook(&sandbox);
+    run.assert_ok();
+    let line = run
+        .lines()
+        .into_iter()
+        .find(|line| line.starts_with("AOE_LLM_TAGS_BIN="))
+        .unwrap_or_else(|| panic!("no binary line in {}", run.stdout));
+    let path = line.trim_start_matches("AOE_LLM_TAGS_BIN=");
+    assert!(Path::new(path).is_absolute(), "{path}");
+    assert!(
+        Path::new(path).exists(),
+        "the name is a file that runs: {path}"
+    );
 }
 
 #[test]
@@ -1322,12 +1416,12 @@ fn activity_is_cleared_and_a_second_verb_overwrites_rather_than_stacks() {
     let before = hook(&sandbox);
     before.assert_ok();
     assert!(
-        before.lines()[0].contains(r#""activity":"review""#),
+        tag_lines(&before)[0].contains(r#""activity":"review""#),
         "{}",
         before.stdout
     );
     assert!(
-        !before.lines()[0].contains(r#""activity":"code""#),
+        !tag_lines(&before)[0].contains(r#""activity":"code""#),
         "one key, one value: {}",
         before.stdout
     );

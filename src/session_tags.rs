@@ -454,6 +454,9 @@ mod tests {
             activity_file: crate::activity::DEFAULT_FILE.to_string(),
             activity_repo: None,
             activity_badge: crate::resolver::DEFAULT_ACTIVITY_BADGE.to_string(),
+            activity_watch: crate::resolver::DEFAULT_ACTIVITY_WATCH,
+            activity_watch_interval: crate::resolver::DEFAULT_WATCH_INTERVAL,
+            activity_nudge: crate::resolver::DEFAULT_ACTIVITY_NUDGE,
             warnings: Vec::new(),
         }
     }

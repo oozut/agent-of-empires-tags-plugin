@@ -42,6 +42,10 @@ pub const KEY: &str = "activity";
 /// The pinned family, inside the session's own directory.
 pub const FILE: &str = "activity.toml";
 
+/// When the current value was written, and by which surface, inside the session's
+/// own directory. Display-only state: the tag is the value, and this explains it.
+pub const STATE_FILE: &str = "activity-state.json";
+
 /// The family every untroubled session gets.
 pub const DEFAULT_FAMILY: &str = "default";
 
@@ -479,6 +483,144 @@ pub fn for_session(app_dir: &Path, session_id: &str, live: &Families) -> (Famili
         (Some(pinned), warnings) => (pinned, warnings),
         (None, warnings) => (live.clone(), warnings),
     }
+}
+
+// --- when, and by which surface --------------------------------------------
+
+/// A record of the last write to this session's activity.
+///
+/// The tag is the value; this file says *when* it changed and *which surface*
+/// changed it, which is what a person looking at a badge that looks wrong needs
+/// to know. It is never consulted for the value itself — the tag is — so a
+/// missing or unreadable record costs a sentence and nothing else.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Stamp {
+    /// What the write set, `None` when it cleared the activity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// The same moment as seconds since the epoch: an age needs no parser.
+    #[serde(default)]
+    pub epoch: u64,
+    /// `YYYY-MM-DDTHH:MM:SSZ`, for whoever reads the file.
+    #[serde(default)]
+    pub at: String,
+    /// Which surface wrote it — see [`ORIGIN_CLI`] and [`ORIGIN_PANE`].
+    #[serde(default)]
+    pub origin: String,
+}
+
+/// The write came from the `activity` verb (a shell, a skill, an agent's tool
+/// call — this plugin cannot tell those apart, and does not pretend to).
+pub const ORIGIN_CLI: &str = "cli";
+/// The write came from a click in the AoE pane.
+pub const ORIGIN_PANE: &str = "pane";
+
+/// `<app dir>/sessions/<session id>/activity-state.json`.
+pub fn state_path(app_dir: &Path, session_id: &str) -> PathBuf {
+    app_dir
+        .join("sessions")
+        .join(crate::overlay::sanitize(session_id))
+        .join(STATE_FILE)
+}
+
+/// The last write, when there was one this plugin knows about.
+pub fn stamp(app_dir: &Path, session_id: &str) -> Option<Stamp> {
+    let raw = std::fs::read_to_string(state_path(app_dir, session_id)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Remember a write. Best-effort: a session whose directory cannot be written
+/// still gets its tag, so the caller warns and carries on.
+pub fn record(
+    app_dir: &Path,
+    session_id: &str,
+    value: Option<&str>,
+    origin: &str,
+) -> Result<(), String> {
+    let path = state_path(app_dir, session_id);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    crate::private::create_dir(dir)
+        .map_err(|err| format!("cannot create {}: {err}", dir.display()))?;
+    let epoch = crate::clock::now_epoch();
+    let stamp = Stamp {
+        value: value.map(str::to_string),
+        epoch,
+        at: crate::clock::rfc3339(epoch),
+        origin: origin.to_string(),
+    };
+    let body = serde_json::to_string(&stamp)
+        .map_err(|err| format!("cannot render {}: {err}", path.display()))?;
+    crate::private::write_atomic(&path, &body)
+        .map_err(|err| format!("cannot write {}: {err}", path.display()))
+}
+
+/// What to say about the value a surface is showing: `set 4m ago from the AoE
+/// pane`, `explore came from the launch`, and so on.
+///
+/// The record is what makes this answerable at all. Without one, the honest
+/// answer is that the value predates this plugin's last write — which is what a
+/// session that started with an inherited activity looks like.
+pub fn note(app_dir: &Path, session_id: &str, current: Option<&str>) -> String {
+    let Some(stamp) = stamp(app_dir, session_id) else {
+        return match current {
+            Some(key) => format!("{key} came from the launch; nothing here has changed it"),
+            None => "nothing is set for this session".to_string(),
+        };
+    };
+    let when = crate::clock::ago(stamp.epoch);
+    let by = match stamp.origin.as_str() {
+        ORIGIN_CLI => "with `aoe-llm-tags activity`",
+        ORIGIN_PANE => "from the AoE pane",
+        _ => "outside this plugin",
+    };
+    match (stamp.value.as_deref(), current) {
+        (Some(written), Some(key)) if written == key => format!("set {when} {by}"),
+        (None, None) => format!("cleared {when} {by}"),
+        // The stamp is older than the value: something else wrote last (a hand
+        // edit, a launch, a `tag --set`). Saying "set 4m ago" would be false.
+        (_, Some(key)) => format!("{key} came from the launch or an edit outside this plugin"),
+        (_, None) => format!("nothing is set here; the last write was {when} {by}"),
+    }
+}
+
+// --- what the extension is told ---------------------------------------------
+
+/// The activity half of a session's live file: the value, the words this session
+/// accepts, and where the value came from.
+///
+/// A harness extension is the only carrier that can name the current value to the
+/// agent on every turn, and the only one that can offer it a tool. Both need facts
+/// the extension cannot derive — the pinned family, the transition sentences, the
+/// nudge threshold — and neither may be fetched over a socket: the file the
+/// extension already re-reads before each request is the one channel it has.
+///
+/// Two rules keep this honest. It carries what the resolver resolved, never a
+/// guess, so the extension cannot invent a word the session does not accept. And
+/// `value` is `null` when nothing is set, which is a fact the extension has to be
+/// able to state: "no activity" is a different sentence from "the launch's".
+pub fn live_block(
+    app_dir: &Path,
+    session_id: &str,
+    families: &Families,
+    tags: &[crate::resolver::Tag],
+    nudge: u32,
+) -> serde_json::Value {
+    // The pin, not live settings: editing a family applies to the next session, so
+    // the words offered here have to be the ones this session's writes are
+    // validated against.
+    let (families, _) = for_session(app_dir, session_id, families);
+    let current = of(&families, tags);
+    serde_json::json!({
+        "session": session_id,
+        "family": families.chosen.clone(),
+        "source": families.source.clone(),
+        "value": current.map(|activity| activity.key.clone()),
+        "label": current.map(|activity| activity.label.clone()),
+        "icon": current.map(|activity| activity.icon.clone()),
+        "note": note(app_dir, session_id, current.map(|activity| activity.key.as_str())),
+        "nudge": nudge,
+        "words": legend(families.chosen()),
+    })
 }
 
 // --- parsing ---------------------------------------------------------------
