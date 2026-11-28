@@ -463,12 +463,19 @@ fn hook(args: &HookArgs, env: &Env) -> i32 {
                 // copy: it reports `approved` and delivers nothing. Say so once, at
                 // the launch, instead of letting a person wonder why the row never
                 // moves (`plan/m7.md` break 3).
+                // The binary to read is not always the harness's own name: aoe may
+                // launch a proxy wrapper instead, and on this host that wrapper is
+                // what overrides the config dir (plan/m7.md break 3).
+                let launched = env.non_empty("AOE_TOOL").unwrap_or_default().to_string();
                 for name in overlay.installed() {
-                    if let Some(dir) = crate::harness_extension::agent_dir_override(&name, env) {
+                    let names = [name.as_str(), launched.as_str()];
+                    if let Some((launcher, dir)) =
+                        crate::harness_extension::launcher_override(&names, env)
+                    {
                         warnings.push(format!(
-                            "{name} will not read this session's config copy: the `{name}` on PATH \
-                             sets {env_var}={dir} before it starts, so the copy is installed and \
-                             inert. The tag still travels; the activity tool and reminder do not.",
+                            "{name} will not read this session's config copy: `{launcher}` sets \
+                             {env_var}={dir} before it starts, so the copy is installed and inert. \
+                             The tag still travels; the activity tool and reminder do not.",
                             env_var = crate::harness_extension::AGENT_DIR_ENV,
                         ));
                     }
@@ -1223,13 +1230,14 @@ fn extension_status(
                 // Installed is not the same as read: a launcher that points the
                 // harness at another config dir makes the copy inert, and saying
                 // `ok` about it is the one lie this row must not tell.
-                match crate::harness_extension::agent_dir_override(&plan.harness, env) {
-                    Some(dir) => (
+                let launched = env.non_empty("AOE_TOOL").unwrap_or_default().to_string();
+                let names = [plan.harness.as_str(), launched.as_str()];
+                match crate::harness_extension::launcher_override(&names, env) {
+                    Some((launcher, dir)) => (
                         crate::doctor::BYPASSED,
                         format!(
-                            "approved ({}) but not read: `{harness}` on PATH sets {env_var}={dir}",
+                            "approved ({}) but not read: `{launcher}` sets {env_var}={dir}",
                             &plan.sha256[..8],
-                            harness = plan.harness,
                             env_var = crate::harness_extension::AGENT_DIR_ENV,
                         ),
                     ),

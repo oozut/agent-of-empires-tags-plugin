@@ -720,10 +720,13 @@ fn check_harness_extensions(adapters: &[Adapter], snap: &Snapshot, app_dir: &Pat
                 // A copy the launcher will not read is not `ok`: it is installed
                 // and inert, which is the one state a person cannot see for
                 // themselves (`plan/m7.md` T09).
-                let bypassed = crate::harness_extension::agent_dir_override(
-                    &plan.harness,
-                    &crate::env::Env::current(),
-                );
+                let current = crate::env::Env::current();
+                let launched = current
+                    .non_empty("AOE_TOOL")
+                    .unwrap_or_default()
+                    .to_string();
+                let names = [plan.harness.as_str(), launched.as_str()];
+                let bypassed = crate::harness_extension::launcher_override(&names, &current);
                 Check {
                     name,
                     status: if bypassed.is_some() {
@@ -734,11 +737,10 @@ fn check_harness_extensions(adapters: &[Adapter], snap: &Snapshot, app_dir: &Pat
                     detail: format!(
                         "{}approved {} (bundle sha256 {}, disclosure v{}){}{}",
                         match &bypassed {
-                            Some(dir) => format!(
-                                "installed, but the `{}` on PATH sets {}={dir} before it starts, so \
+                            Some((launcher, dir)) => format!(
+                                "installed, but `{launcher}` sets {}={dir} before it starts, so \
                                  this copy is never read — the tags still travel, the activity \
                                  tool and per-turn line do not; ",
-                                plan.harness,
                                 crate::harness_extension::AGENT_DIR_ENV,
                             ),
                             None => String::new(),

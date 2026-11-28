@@ -54,10 +54,10 @@ impl Sandbox {
             "XDG_CONFIG_HOME".to_string(),
             root.join("config").display().to_string(),
         );
-        env.insert(
-            "PATH".to_string(),
-            "/usr/local/bin:/usr/bin:/bin".to_string(),
-        );
+        // `/usr/local/bin` is deliberately absent: on a host with a proxy launcher
+        // there, a sandbox that could see it would answer questions about *this*
+        // machine instead of about the fixture.
+        env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
         let mut sandbox = Self { root, env };
         // The fixture session sits in `<root>/project`, a checkout: an empty
         // `.git` is a checkout too, which is exactly what the git gate asks for.

@@ -67,7 +67,7 @@
         "effect": "neither the reminder nor the skill was loaded, and nothing said so"
       },
       "after": {
-        "detection": "the launch reads the `pi` on PATH (a shell script), finds PI_CODING_AGENT_DIR=<dir>, compares it with the copy it wrote",
+        "detection": "the launch reads every binary the session might be — the harness's own name and the command aoe actually ran (`AOE_TOOL`) — looking for an assignment of the harness's config-dir variable, and compares it with the copy it just wrote",
         "launch_stderr": "<harness> will not read this session's config copy: the `pi` on PATH sets PI_CODING_AGENT_DIR=<dir> before it starts, so the copy is installed and inert. The tag still travels; the activity tool and reminder do not.",
         "states": [
           "extension status: installed-bypassed  approved (<sha8>) but not read: `pi` on PATH sets PI_CODING_AGENT_DIR=<dir>",
@@ -76,8 +76,16 @@
         "asserted_by": [
           "tests/extension.rs::a_launch_says_when_the_copy_will_not_be_read",
           "tests/extension.rs::status_and_doctor_call_a_bypassed_copy_installed_bypassed",
-          "tests/extension.rs::a_launch_that_will_read_the_copy_says_nothing_about_bypassing"
-        ]
+          "tests/extension.rs::a_launch_that_will_read_the_copy_says_nothing_about_bypassing",
+          "src/harness_extension.rs tests: a wrapper that redirects, one that names its own variable, a comment that is not an assignment, and the second candidate name"
+        ],
+        "measured_on_this_host": {
+          "launcher": "/usr/local/bin/pi-proxy (AOE_TOOL), which runs `PI_CODING_AGENT_DIR=\"$ONECLI_PI_CONFIG_DIR\" … exec pi`",
+          "extension_status": "pi  installed-bypassed  yes  approved (a71c9eda) but not read: `pi-proxy` sets PI_CODING_AGENT_DIR=$ONECLI_PI_CONFIG_DIR",
+          "doctor": "[installed-bypassed] extension pi  installed, but `pi-proxy` sets PI_CODING_AGENT_DIR=$ONECLI_PI_CONFIG_DIR before it starts, so this copy is never read — the tags still travel, the activity tool and per-turn line do not",
+          "how": "a throwaway XDG_CONFIG_HOME with the row enabled and approved, so the user's own settings and receipts were not touched",
+          "note": "the value stays `$ONECLI_PI_CONFIG_DIR` rather than an expanded path: the variable is set inside the wrapper, so the name of it is the most useful thing to print"
+        }
       }
     },
     {
