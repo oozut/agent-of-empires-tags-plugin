@@ -29,8 +29,14 @@
       "id": "no-session",
       "what": "the verb could not tell which session it was in",
       "before": {
-        "env_in_a_live_session": ["AOE_LLM_TAGS", "AOE_LLM_TAGS_LIVE", "AOE_SESSION_SOURCE"],
-        "env_absent": ["AOE_SESSION_ID"],
+        "env_in_a_live_session": [
+          "AOE_LLM_TAGS",
+          "AOE_LLM_TAGS_LIVE",
+          "AOE_SESSION_SOURCE"
+        ],
+        "env_absent": [
+          "AOE_SESSION_ID"
+        ],
         "stderr": "aoe-llm-tags: `activity` needs a session: pass --session <id> or run inside a session (AOE_SESSION_ID)",
         "exit_code": 2
       },
@@ -118,7 +124,29 @@
     ]
   },
   "not_claimed": [
-    "the live sidebar repaint was not read back through plugins.uiState on this run; it is asserted at the worker boundary (the push the host receives), not at the renderer",
-    "a sandboxed launch gets none of this: the copy lives in the app dir, which a container cannot open (docs/carrier-matrix.md)"
-  ]
+    "the sidebar *pixels* were not read back: the observation is the worker's own publish to sessions/<id>/live.json, which is the same repaint it pushes to the host",
+    "a sandboxed launch gets none of this: the copy lives in the app dir, which a container cannot open (docs/carrier-matrix.md)",
+    "the extension half was measured against a fake `pi` (tools/check-pi-extension.mjs), not against the wrapper on this host: that wrapper points pi at an agent dir this plugin never sees, which is exactly the case `installed-bypassed` reports"
+  ],
+  "live_run": {
+    "what": "the same three fixes measured against the installed build, in a real session, after `aoe plugin install`",
+    "session": "c25683f74c334689",
+    "installed_binary": "/var/lib/aoe/.config/agent-of-empires/plugins/dev.oozut.llm-tags/bin/aoe-llm-tags",
+    "identity": {
+      "command": "aoe-llm-tags activity --show   # no flags",
+      "stdout": "session c25683f74c334689\n  activity explore (exploring, icon compass)\n  explore came from the launch; nothing here has changed it"
+    },
+    "row_repaint_without_a_host_event": {
+      "before": "overrides.toml edited by hand, no CLI, no session status change",
+      "observed": "sessions/<id>/live.json still said `code` for 2.0 s, then said `test` at 2.5 s",
+      "interval": "activity_watch_interval = 1 (one poll of 1 s plus the render)",
+      "pre_m7": "the same write left live.json byte-identical for four minutes",
+      "note": "live.json is written by the worker on every publish, so this is the worker reacting — the CLI was not involved in this half"
+    },
+    "provenance": {
+      "after": "activity c25683f74c334689 code",
+      "show": "activity code (coding, icon code) / set just now with `aoe-llm-tags activity`",
+      "live_json": "value=code, note=`set just now with \\`aoe-llm-tags activity\\``"
+    }
+  }
 }
