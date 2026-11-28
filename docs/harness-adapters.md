@@ -536,6 +536,20 @@ fail-open: any error leaves the launch-time headers alone rather than failing th
 reads nothing else, opens no socket, spawns nothing, and does nothing at all when the environment
 variable is absent, so it is inert outside an aoe session.
 
+The extension is not only a header setter. It also registers a tool (`aoe_activity`), so the agent
+has a way to *write* this session's activity rather than only being told that one exists — a
+registered tool survives compaction and is in the model's list on every request, which a paragraph
+read once is not. It states the current activity and the words this session accepts after a change,
+and once per `activity_nudge` turns it adds one sentence when the value has gone stale. That
+sentence is the whole of its influence: the extension never writes a tag, because the value is
+something only the agent or the person decides (`plan/parameters.md` §5b). A refusal from the CLI
+is passed back to the model as a failed tool call, never swallowed.
+
+The word it writes has to be reachable, so the launch exports `AOE_LLM_TAGS_BIN` — this binary's
+path — and both the tool and the skill name it. A session whose shell has neither that variable nor
+`aoe-llm-tags` on `PATH` is the failure that motivated it: an instruction nobody can follow
+(`plan/m7.md` T02).
+
 The bundle an approval covers is not only the hook. A per-request value is only half the job: the
 other half is the activity being *current*, and that needs the agent to say so. So a row can name
 two more artefacts:
@@ -561,6 +575,21 @@ The digest a receipt pins is therefore the **bundle** digest — every artefact 
 path each one is written to, hashed in the disclosure's order — so adding a file, moving one, or
 rewording the skill asks for a fresh approval, exactly as changing the hook does. Where a file goes
 is part of what the user approved.
+
+### When the launch does not read the copy
+
+`session` scope assumes the harness opens the directory the launch points it at. A launcher can
+override that: on this host the `pi` on `PATH` is a shell script that exports its own
+`PI_CODING_AGENT_DIR` before exec'ing the real binary, so the copy was written, approved,
+reported `ok` — and never loaded. Nothing failed; the activity simply never changed, which is the
+one symptom a person cannot attribute.
+
+The launch now reads the launcher (it is a small text file that assigns the harness's config-dir
+variable), and when the directory it names is not this session's copy it says so once on stderr —
+and still prints the tag, because the tag does not need the copy. `extension status` and `doctor`
+report the row as `installed-bypassed` with the winning directory, so the difference between
+"installed" and "read" is visible where the promises are made
+(`docs/carrier-matrix.md` §What a row may say).
 
 ### Two carrier scopes
 

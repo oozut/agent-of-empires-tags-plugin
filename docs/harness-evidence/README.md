@@ -1,6 +1,19 @@
 # Harness evidence
 
-Two files per harness, from the two probes that answer two different questions.
+Two files per harness, from the two probes that answer two different questions, plus one file that
+answers a third: **does the activity the agent writes actually reach the row?**
+
+## `activity-<harness>.json` — does a mid-session activity change show up?
+
+Written by hand from a measured session, not by a probe script, because the interesting half of it
+is a *before*: the four breaks in `plan/m7.md` are what this file records, each with the same
+session on both sides of it (aoe 1.25.0, plugin 0.1.0, session `c25683f74c334689`). Every `after`
+block names the test that keeps it true, so a regression fails `cargo test` rather than rotting
+here.
+
+`not_claimed` is the part that matters as much as the rest: what was *not* read back (the live
+sidebar repaint is asserted at the worker's push, not at the renderer) is listed as not read
+back, so nobody later mistakes this file for a UI test.
 
 ## `<agent>.json` — does this harness carry the payload?
 

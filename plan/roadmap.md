@@ -100,3 +100,19 @@ already or on the CLI (`aoe-llm-tags tag`, `extension enable|disable`). `tests/d
 
 **If a board comes back:** it is a fourth tab in the existing pane, or a second pane — never a
 page. The pane vocabulary has no table kind, so it would be `bar`/`sparkline` rows plus a `note`.
+
+## 7. Nudging a session with a host message
+
+**What was planned:** when a session has been idle for a while with an activity that a session
+state contradicts (still `test`, the pane says idle), the plugin sends it one message — "activity
+is still `test`; say something else if the work moved on" — through `sessions.message.send`.
+
+**Why deferred:** it needs the `session.message` grant, which reaches **any** session including
+the user's own terminal, and it puts plugin text into a live agent conversation. That is a
+different kind of intrusion from a header, and the acceptance for M7 does not need it: the tool
+plus a per-turn line is enough for the agent to keep the value true (`plan/m7.md` T05–T07).
+
+**To un-defer:** decide whether a plugin may type into a session it did not create on this host.
+If yes, ship it behind a setting (`activity_message`, default off) with one message per session per
+hour, and add the disclosure to `extension enable` — it is the same consent question as the pi
+extension, with a worse blast radius.

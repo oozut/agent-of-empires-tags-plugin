@@ -196,8 +196,18 @@ or `--show` to read the current one, the family it belongs to and the words that
 and the panel's session tab offers every value as a row, so the session view and the terminal UI
 can change it without a page. The sidebar's session row carries the same activity as a flag, so
 the list answers "what is this session doing" without a click; `activity_badge` sets whether that
-flag shows the label and icon (`both`), one of them, or nothing at all. Last writer wins: a person
-may override what the agent declared, and the agent may move on when the task does.
+flag shows the label and icon (`both`), one of them, or nothing at all. A write reaches that row
+within `activity_watch_interval` seconds without a relaunch or a click (`activity_watch` turns the
+watcher off). Last writer wins: a person may override what the agent declared, and the agent may
+move on when the task does.
+
+Three things make that write actually happen rather than nearly happen, and each was measured
+against a live session: the launch exports `AOE_LLM_TAGS_BIN` (so the command in the skill and the
+tool is a path that exists), the command identifies its session from the launch itself (so it
+needs no flag), and a harness that loads an extension gets an `aoe_activity` tool plus one sentence
+after a change — a nudge at `activity_nudge` turns, never a guess. When a launcher points the
+harness at another config directory, the copy is installed and inert, and `extension status` and
+`doctor` say `installed-bypassed` instead of pretending.
 
 The `when` sentences are guidance today: nothing moves the activity automatically, because a
 guess about the work would be a claim sent downstream. They are stored in the shape a future
